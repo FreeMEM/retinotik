@@ -1,0 +1,28 @@
+module medios.pruebas.lienzo level 1
+
+use bibliotecas.letras
+use medios.ventana.lienzo
+
+// Pinta una muestra del lienzo en lienzo.bmp, para mirarla.
+
+fn main(c: Key[Console], escribir: Key[FsWrite]) -> Result[(), Text] effects { extern, console.print, fs.write, alloc } {
+    let mut l = lienzo.nuevo(480, 200);
+    lienzo.degradado(mut l, 0, 0, 480, 200, 4279505940, 4280295456);
+    lienzo.redonda(mut l, 20, 20, 200, 80, 14, 4281545523, 255);
+    lienzo.flecha(mut l, 40, 40, 30, 36, 4294951175);
+    lienzo.flecha(mut l, 130, 40, -30, 36, 4294951175);
+    for x in 240..460 { lienzo.trazo(mut l, x, 60.0, 60.0 + (x % 40).to_f32(), 1.5, 4283215696); }
+    match letras.abrir(ref "Noto Sans", 18) {
+        None => { return Err("no hay letras"); },
+        Some(abierto) => {
+            let mut t = abierto;
+            let _a = lienzo.escribe(mut l, mut t, 20, 140, 440, ref "¡Música retro! Ñandú, çà, €uros y más", 4294967295);
+            let _b = lienzo.escribe(mut l, mut t, 20, 170, 160, ref "Un título demasiado largo", 4294951175);
+        },
+    }
+    let f = lienzo.foto(ref l);
+    match escribir.write_bytes("lienzo.bmp", f) {
+        Ok(_) => { c.print("hecho"); Ok(()) },
+        Err(e) => Err(e.to_text()),
+    }
+}

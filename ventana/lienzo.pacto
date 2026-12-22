@@ -1,0 +1,176 @@
+module medios.ventana.lienzo level 1
+
+use bibliotecas.letras
+use bibliotecas.letras.{Tipo}
+
+// Un lienzo de píxeles 0xAARRGGBB y lo que hace falta para pintar una ventana: cajas, líneas y letras, todo suavizado.
+
+pub type Lienzo {
+    an: I32,
+    al: I32,
+    px: List[U32],
+    /// Fuera de este recorte no se pinta.
+    x0: I32,
+    y0: I32,
+    x1: I32,
+    y1: I32,
+}
+
+/// Un lienzo negro.
+pub fn nuevo(an: I32, al: I32) -> Lienzo effects { alloc } requires an > 0 and al > 0 "un lienzo mide algo" {
+    let mut px: List[U32] = [];
+    for i in 0..an * al { px.push(4278190080); let _i = i; }
+    Lienzo { an: an, al: al, px: px, x0: 0, y0: 0, x1: an, y1: al }
+}
+
+fn menor(a: I32, b: I32) -> I32 { if a < b { a } else { b } }
+fn mayor(a: I32, b: I32) -> I32 { if a > b { a } else { b } }
+
+/// Pinta solo dentro de esta caja, hasta que se quite.
+pub fn recorta(l: mut Lienzo, x: I32, y: I32, an: I32, al: I32) {
+    l.x0 = mayor(0, x);
+    l.y0 = mayor(0, y);
+    l.x1 = menor(l.an, x + an);
+    l.y1 = menor(l.al, y + al);
+}
+
+/// Vuelve a pintar en todo el lienzo.
+pub fn entero(l: mut Lienzo) { l.x0 = 0; l.y0 = 0; l.x1 = l.an; l.y1 = l.al; }
+
+/// Mezcla dos colores: `cuanto` va de 0 (todo `a`) a 255 (todo `b`).
+pub fn mezcla(a: U32, b: U32, cuanto: U32) -> U32 {
+    let c = if cuanto > 255 { 255 } else { cuanto };
+    let n = 255 - c;
+    let rv = ((a & 16711935) * n + (b & 16711935) * c + 8388736) >> 8;
+    let g = ((a & 65280) * n + (b & 65280) * c + 32768) >> 8;
+    4278190080 | (rv & 16711935) | (g & 65280)
+}
+
+fn punto(l: mut Lienzo, x: I32, y: I32, color: U32, cuanto: U32) {
+    if x < l.x0 or x >= l.x1 or y < l.y0 or y >= l.y1 { return (); }
+    let i: U64 = y * l.an + x;
+    l.px[i] = if cuanto >= 255 { color } else { mezcla(l.px[i], color, cuanto) };
+}
+
+/// Una caja llena.
+pub fn caja(l: mut Lienzo, x: I32, y: I32, an: I32, al: I32, color: U32) {
+    let a = mayor(x, l.x0);
+    let b = menor(x + an, l.x1);
+    for j in mayor(y, l.y0)..menor(y + al, l.y1) {
+        for i in a..b { let k: U64 = j * l.an + i; l.px[k] = color; }
+    }
+}
+
+/// Una caja llena que cambia de color de arriba abajo.
+pub fn degradado(l: mut Lienzo, x: I32, y: I32, an: I32, al: I32, arriba: U32, abajo: U32) {
+    for j in 0..al { caja(mut l, x, y + j, an, 1, mezcla(arriba, abajo, j * 255 / al)); }
+}
+
+/// Una caja con las esquinas redondeadas. `cuanto` es lo opaca que es, hasta 255.
+pub fn redonda(l: mut Lienzo, x: I32, y: I32, an: I32, al: I32, radio: I32, color: U32, cuanto: U32) {
+    let tope = menor(an, al) / 2;
+    let r = if radio > tope { tope } else { radio };
+    let rf = r.to_f32();
+    for j in mayor(y, l.y0)..menor(y + al, l.y1) {
+        let dy = if j - y < r { rf - (j - y).to_f32() - 0.5 } else { if j - y >= al - r { (j - y - al + r).to_f32() + 0.5 } else { 0.0 } };
+        for i in mayor(x, l.x0)..menor(x + an, l.x1) {
+            let dx = if i - x < r { rf - (i - x).to_f32() - 0.5 } else { if i - x >= an - r { (i - x - an + r).to_f32() + 0.5 } else { 0.0 } };
+            if dx > 0.0 and dy > 0.0 {
+                let fuera = (dx * dx + dy * dy).sqrt() - rf + 0.5;
+                if fuera < 1.0 {
+                    let tapa: U32 = if fuera <= 0.0 { 255 } else { ((1.0 - fuera) * 255.0).to_i64() };
+                    punto(mut l, i, j, color, tapa * cuanto / 255);
+                }
+            } else {
+                punto(mut l, i, j, color, cuanto);
+            }
+        }
+    }
+}
+
+/// Un tramo de línea para dibujar curvas: de `a` a `b` de alto en la columna `x`, con los extremos suavizados.
+pub fn trazo(l: mut Lienzo, x: I32, a: F32, b: F32, grueso: F32, color: U32) {
+    let arriba = (if a < b { a } else { b }) - grueso * 0.5;
+    let abajo = (if a < b { b } else { a }) + grueso * 0.5;
+    if abajo < 0.0 or arriba > l.al.to_f32() { return (); }
+    let tope: F32 = if arriba < 0.0 { 0.0 } else { arriba };
+    let y0: I32 = tope.to_i64();
+    let y1: I32 = abajo.to_i64();
+    for y in y0..y1 + 1 {
+        let yf = y.to_f32();
+        let desde = if arriba > yf { arriba } else { yf };
+        let hasta = if abajo < yf + 1.0 { abajo } else { yf + 1.0 };
+        if hasta > desde { punto(mut l, x, y, color, ((hasta - desde) * 255.0).to_i64()); }
+    }
+}
+
+/// Un triángulo que mira a la derecha (o a la izquierda si `an` es negativo), para los botones.
+pub fn flecha(l: mut Lienzo, x: I32, y: I32, an: I32, al: I32, color: U32) {
+    let largo = if an < 0 { -an } else { an };
+    for i in 0..largo {
+        let medio = al.to_f32() * 0.5;
+        let lleva = medio * (1.0 - (i.to_f32() + 0.5) / largo.to_f32());
+        let cx = if an < 0 { x - i } else { x + i };
+        trazo(mut l, cx, y.to_f32() + medio - lleva, y.to_f32() + medio + lleva, 0.0, color);
+    }
+}
+
+/// El código del carácter que empieza en `i`, y en `sigue` dónde empieza el siguiente.
+fn caracter(b: ref List[U8], i: U64, sigue: mut U64) -> U32 {
+    let c: U32 = b[i];
+    let n = b.len();
+    let cuantos: U64 = if c < 192 { 0 } else { if c < 224 { 1 } else { if c < 240 { 2 } else { 3 } } };
+    let mut v: U32 = if cuantos == 0 { c } else { if cuantos == 1 { c & 31 } else { if cuantos == 2 { c & 15 } else { c & 7 } } };
+    for k in 1..cuantos + 1 { if i + k < n { v = (v << 6) | (b[i + k] & 63); } }
+    sigue = i + cuantos + 1;
+    v
+}
+
+/// Lo que mide un texto de ancho.
+pub fn mide(t: mut Tipo, texto: ref Text) -> I32 effects { extern, alloc } {
+    let b = texto.bytes();
+    let mut i: U64 = 0;
+    let mut x: I32 = 0;
+    while i < b.len() {
+        let mut sigue: U64 = 0;
+        let c = caracter(ref b, i, mut sigue);
+        i = sigue;
+        x += letras.dibujo(mut t, c).avance;
+    }
+    (x + 32) / 64
+}
+
+/// Escribe un texto con su línea de base en `y`. Si pasa de `ancho`, lo corta con puntos suspensivos. Da dónde acaba.
+pub fn escribe(l: mut Lienzo, t: mut Tipo, x: I32, y: I32, ancho: I32, texto: ref Text, color: U32) -> I32 effects { extern, alloc } {
+    let b = texto.bytes();
+    let mut i: U64 = 0;
+    let mut pos = x * 64;
+    let corta = mide(mut t, ref texto) > ancho;
+    let puntos = letras.dibujo(mut t, 8230).avance;
+    let tope = (x + ancho) * 64 - puntos;
+    while i < b.len() {
+        let mut sigue: U64 = 0;
+        let mut c = caracter(ref b, i, mut sigue);
+        i = sigue;
+        let mut g = letras.dibujo(mut t, c);
+        if corta and pos + g.avance > tope { c = 8230; g = letras.dibujo(mut t, c); i = b.len(); }
+        let gx = (pos + 32) / 64 + g.izquierda;
+        for j in 0..g.alto {
+            for k in 0..g.ancho {
+                let tapa = t.tinta[g.donde + (j * g.ancho + k)];
+                if tapa > 0 { punto(mut l, gx + k, y - g.arriba + j, color, tapa); }
+            }
+        }
+        pos += g.avance;
+    }
+    (pos + 32) / 64
+}
+
+/// La ventana como un fichero BMP.
+pub fn foto(l: ref Lienzo) -> List[U8] effects { alloc } {
+    let mut b: List[U8] = [66, 77];
+    let total = l.an * l.al * 4;
+    for x in [total + 54, 0, 54, 40, l.an, -l.al, 2097153, 0, total, 2835, 2835, 0, 0] { for k in 0..4 { b.push((x >> (k * 8)) & 255); } }
+    for p in l.px { for k in 0..4 { b.push((p >> (k * 8)) & 255); } }
+    b
+}

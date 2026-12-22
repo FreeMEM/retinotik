@@ -1,0 +1,71 @@
+module bibliotecas.letras level 1
+
+// Letras de pantalla: busca un tipo instalado por su nombre y da el dibujo de cada carácter, para pintarlo uno mismo.
+
+extern "C" lib "freetype2" {
+    type TipoC drop pacto_letras_cierra;
+    fn pacto_letras_abre(nombre: ref Text, px: I32) -> Option[TipoC] effects { alloc };
+    fn pacto_letras_altura(t: ref TipoC, d: mut Array[I32, 2]);
+    fn pacto_letras_dibuja(t: ref TipoC, c: U32, m: mut Array[U8, 4096], d: mut Array[I32, 5]) -> I32 effects { alloc };
+}
+
+/// El dibujo de un carácter: dónde está en `tinta`, lo que mide y dónde va respecto a la línea.
+pub type Dibujo {
+    codigo: U32,
+    donde: U64,
+    ancho: I32,
+    alto: I32,
+    izquierda: I32,
+    arriba: I32,
+    /// Lo que se avanza después, en 1/64 de píxel.
+    avance: I32,
+}
+
+/// Un tipo de letra abierto a un tamaño, con los caracteres que ya se han dibujado.
+pub type Tipo {
+    t: TipoC,
+    sube: I32,
+    baja: I32,
+    hechos: List[Dibujo],
+    tinta: List[U8],
+    /// En qué puesto de `hechos` está cada uno de los primeros 512 caracteres, más uno.
+    indice: List[U32],
+}
+
+/// Abre un tipo por su nombre, como "Noto Sans:bold". Si no está, el sistema da el más parecido.
+pub fn abrir(nombre: ref Text, px: I32) -> Option[Tipo] effects { extern, alloc }
+    requires px >= 6 and px <= 48 "los dibujos son de 64 píxeles como mucho"
+{
+    match nombre.con_cero() {
+        None => None,
+        Some(z) => match unsafe "z acaba en cero" { pacto_letras_abre(ref z, px) } {
+            None => None,
+            Some(t) => {
+                let mut d: Array[I32, 2] = [0, 0];
+                unsafe "escribe dos números y hay sitio para dos" { pacto_letras_altura(ref t, mut d) };
+                let mut indice: List[U32] = [];
+                for i in 0..512 { indice.push(0); let _i = i; }
+                Some(Tipo { t: t, sube: d[0], baja: d[1], hechos: [], tinta: [], indice: indice })
+            },
+        },
+    }
+}
+
+/// El dibujo de un carácter. La primera vez lo pide; después lo recuerda.
+pub fn dibujo(l: mut Tipo, codigo: U32) -> Dibujo effects { extern, alloc } {
+    if codigo < 512 {
+        let k = l.indice[codigo];
+        if k > 0 { return l.hechos[k - 1].copy(); }
+    } else {
+        for x in l.hechos { if x.codigo == codigo { return x.copy(); } }
+    }
+    let mut m: Array[U8, 4096] = Array.fill(0);
+    let mut d: Array[I32, 5] = Array.fill(0);
+    let _hay = unsafe "escribe como mucho 64 por 64 puntos y cinco números" { pacto_letras_dibuja(ref l.t, codigo, mut m, mut d) };
+    let donde = l.tinta.len();
+    for i in 0..d[0] * d[1] { l.tinta.push(m[i]); }
+    let x = Dibujo { codigo: codigo, donde: donde, ancho: d[0], alto: d[1], izquierda: d[2], arriba: d[3], avance: d[4] };
+    l.hechos.push(x.copy());
+    if codigo < 512 { l.indice[codigo] = l.hechos.len(); }
+    x
+}
