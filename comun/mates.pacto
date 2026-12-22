@@ -1,0 +1,52 @@
+module medios.mates level 1
+
+// Funciones de cálculo escritas en Pacto: dan exactamente lo mismo en todas las máquinas.
+
+/// 2 elevado a `x`.
+pub fn dos_a(x: F64) -> F64 {
+    let mut n = x.to_i64();
+    if n.to_f64() > x { n -= 1; }
+    // e^(f·ln 2) por su serie, con f entre 0 y 1.
+    let y = (x - n.to_f64()) * 0.6931471805599453;
+    let mut suma = 1.0;
+    let mut t = 1.0;
+    for i in 1..19 {
+        t = t * y / i.to_f64();
+        suma += t;
+    }
+    while n > 0 { suma *= 2.0; n -= 1; }
+    while n < 0 { suma *= 0.5; n += 1; }
+    suma
+}
+
+/// Pi.
+pub fn pi() -> F64 { 3.141592653589793 }
+
+/// El seno de `x`, en radianes.
+pub fn seno(x: F64) -> F64 {
+    let vuelta = 6.283185307179586;
+    let mut r = x - (x / vuelta).to_i64().to_f64() * vuelta;
+    if r > pi() { r -= vuelta; }
+    if r < -pi() { r += vuelta; }
+    // A la primera media onda, donde la serie converge deprisa.
+    if r > pi() / 2.0 { r = pi() - r; }
+    if r < -pi() / 2.0 { r = -pi() - r; }
+    let mut t = r;
+    let mut suma = r;
+    for i in 1..11 {
+        let k = (2 * i).to_f64();
+        t = -t * r * r / (k * (k + 1.0));
+        suma += t;
+    }
+    suma
+}
+
+/// El coseno de `x`, en radianes.
+pub fn coseno(x: F64) -> F64 { seno(x + pi() / 2.0) }
+
+/// El entero más cercano (los medios, hacia arriba).
+pub fn redondea(x: F64) -> I64 {
+    let y = x + 0.5;
+    let n = y.to_i64();
+    if n.to_f64() > y { n - 1 } else { n }
+}

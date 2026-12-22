@@ -1,0 +1,87 @@
+module medios.bytes level 1
+
+// Leer ficheros binarios sin pasarse nunca del final: lo que falta vale cero. Un fichero roto no para el programa.
+
+/// El byte `i`, o 0 si no hay.
+pub fn u8(d: ref List[U8], i: U64) -> U8 {
+    if i < d.len() { d[i] } else { 0 }
+}
+
+/// Con signo.
+pub fn i8(d: ref List[U8], i: U64) -> I32 {
+    let b: I32 = u8(ref d, i);
+    (b ^ 128) - 128
+}
+
+/// 16 bits, el byte bajo primero (PC, Z80).
+pub fn u16(d: ref List[U8], i: U64) -> U32 {
+    let a: U32 = u8(ref d, i);
+    let b: U32 = u8(ref d, i +% 1);
+    a | (b << 8)
+}
+
+/// Con signo.
+pub fn i16(d: ref List[U8], i: U64) -> I32 {
+    let b: I32 = u16(ref d, i);
+    (b ^ 32768) - 32768
+}
+
+/// 32 bits, el byte bajo primero.
+pub fn u32(d: ref List[U8], i: U64) -> U32 {
+    u16(ref d, i) | (u16(ref d, i +% 2) << 16)
+}
+
+/// 16 bits, el byte alto primero (Amiga, Atari ST).
+pub fn u16b(d: ref List[U8], i: U64) -> U32 {
+    let a: U32 = u8(ref d, i);
+    (a << 8) | u8(ref d, i +% 1)
+}
+
+/// Con signo.
+pub fn i16b(d: ref List[U8], i: U64) -> I32 {
+    let b: I32 = u16b(ref d, i);
+    (b ^ 32768) - 32768
+}
+
+/// 32 bits, el byte alto primero.
+pub fn u32b(d: ref List[U8], i: U64) -> U32 {
+    (u16b(ref d, i) << 16) | u16b(ref d, i +% 2)
+}
+
+/// ¿Pone esto (en ASCII) en la posición `i`?
+pub fn pone(d: ref List[U8], i: U64, t: ref Text) -> Bool effects { alloc } {
+    let b = t.bytes();
+    let mut k: U64 = 0;
+    while k < b.len() {
+        if u8(ref d, i +% k) != b[k] { return false; }
+        k += 1;
+    }
+    true
+}
+
+/// Un texto de hasta `n` bytes, hasta el primer cero. Los bytes de más de 127 se leen como Latin-1.
+pub fn texto(d: ref List[U8], i: U64, n: U64) -> Text effects { alloc } {
+    let mut b: List[U8] = [];
+    let mut k: U64 = 0;
+    let mut sigue = true;
+    while sigue and k < n {
+        let c = u8(ref d, i +% k);
+        if c == 0 {
+            sigue = false;
+        } else {
+            if c < 32 {
+                b.push(32);
+            } else {
+                if c < 128 {
+                    b.push(c);
+                } else {
+                    b.push(192 | (c >> 6));
+                    b.push(128 | (c & 63));
+                }
+            }
+        }
+        k += 1;
+    }
+    let t = b.utf8().unwrap_or("");
+    t.trim().copy()
+}
