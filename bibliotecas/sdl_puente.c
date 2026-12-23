@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct PactoVentana {
     SDL_Window *w;
@@ -30,9 +31,18 @@ PactoVentana *pacto_sdl_abre(const uint8_t *titulo, int32_t an, int32_t al) {
     PactoVentana *v = calloc(1, sizeof *v);
     if (!v) { SDL_QuitSubSystem(SDL_INIT_VIDEO); return NULL; }
     v->w = SDL_CreateWindow((const char *)titulo, an, al, SDL_WINDOW_RESIZABLE);
-    if (v->w) v->r = SDL_CreateRenderer(v->w, NULL);
+    // En X11 nadie avisa de que la ventana está en otro escritorio, y enseñar un cuadro esperando a la pantalla puede tardar
+    // entonces un segundo entero: el sonido se quedaría sin nada. Allí se copian los píxeles y no se espera.
+    const char *sistema = SDL_GetCurrentVideoDriver();
+    if (v->w && sistema && !strcmp(sistema, "x11")) {
+        SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
+        v->r = SDL_CreateRenderer(v->w, SDL_SOFTWARE_RENDERER);
+    }
+    if (v->w && !v->r) {
+        v->r = SDL_CreateRenderer(v->w, NULL);
+        if (v->r) SDL_SetRenderVSync(v->r, 1);
+    }
     if (!v->r) { pacto_sdl_cierra(v); return NULL; }
-    SDL_SetRenderVSync(v->r, 1);
     return v;
 }
 

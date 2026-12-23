@@ -115,7 +115,8 @@ pub fn se_ve(v: ref Ventana) -> Bool effects { extern } { unsafe "la ventana est
 /// Mientras sea `true`, el ordenador no apaga ni bloquea la pantalla por no tocar nada.
 pub fn en_vela(v: ref Ventana, si: Bool) -> Bool effects { extern } { unsafe "la ventana está abierta" { pacto_sdl_en_vela(ref v.v, si) } }
 
-/// Enseña un cuadro entero: `ancho` por `alto` píxeles 0xAARRGGBB, por filas. Espera al refresco de la pantalla.
+/// Enseña un cuadro entero: `ancho` por `alto` píxeles 0xAARRGGBB, por filas. Según el sistema, espera al
+/// refresco de la pantalla o no: el ritmo lo tiene que poner quien pinta.
 pub fn ensenar(v: ref Ventana, pixeles: ref List[U32], ancho: I32, alto: I32) -> Bool effects { extern } {
     unsafe "la función comprueba que hay ancho por alto píxeles" { pacto_sdl_ensena(ref v.v, ref pixeles, pixeles.len(), ancho, alto) }
 }
