@@ -14,6 +14,8 @@ extern "C" lib "sdl3" {
     fn pacto_sdl_tamano(v: ref VentanaC, t: mut Array[I32, 2]);
     fn pacto_sdl_titulo(v: ref VentanaC, t: ref Text) -> Bool;
     fn pacto_sdl_completa(v: ref VentanaC, si: Bool) -> Bool;
+    fn pacto_sdl_se_ve(v: ref VentanaC) -> Bool;
+    fn pacto_sdl_en_vela(v: ref VentanaC, si: Bool) -> Bool;
     fn pacto_sdl_ensena(v: ref VentanaC, px: ref List[U32], n: U64, an: I32, al: I32) -> Bool;
     fn pacto_sdl_evento(v: ref VentanaC, ms: I32, d: mut Array[I32, 5]) -> I32 effects { alloc };
     fn pacto_sdl_soltado(v: ref VentanaC) -> CPtr[U8];
@@ -106,6 +108,12 @@ pub fn titulo(v: ref Ventana, t: ref Text) effects { extern, alloc } {
 pub fn pantalla_completa(v: ref Ventana, si: Bool) -> Bool effects { extern } {
     unsafe "la ventana está abierta" { pacto_sdl_completa(ref v.v, si) }
 }
+
+/// ¿Se ve la ventana? Minimizada, tapada del todo o en otro escritorio, no: entonces no hace falta pintarla.
+pub fn se_ve(v: ref Ventana) -> Bool effects { extern } { unsafe "la ventana está abierta" { pacto_sdl_se_ve(ref v.v) } }
+
+/// Mientras sea `true`, el ordenador no apaga ni bloquea la pantalla por no tocar nada.
+pub fn en_vela(v: ref Ventana, si: Bool) -> Bool effects { extern } { unsafe "la ventana está abierta" { pacto_sdl_en_vela(ref v.v, si) } }
 
 /// Enseña un cuadro entero: `ancho` por `alto` píxeles 0xAARRGGBB, por filas. Espera al refresco de la pantalla.
 pub fn ensenar(v: ref Ventana, pixeles: ref List[U32], ancho: I32, alto: I32) -> Bool effects { extern } {

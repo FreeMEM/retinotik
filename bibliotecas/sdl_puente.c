@@ -24,7 +24,7 @@ void pacto_sdl_cierra(PactoVentana *v) {
 }
 
 PactoVentana *pacto_sdl_abre(const uint8_t *titulo, int32_t an, int32_t al) {
-    // Con otro programa delante la ventana sigue pintándose, y el salvapantallas no lo para un reproductor de música.
+    // El salvapantallas no se para solo por tener una ventana: quien lo necesite, que llame a pacto_sdl_en_vela.
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) return NULL;
     PactoVentana *v = calloc(1, sizeof *v);
@@ -45,6 +45,17 @@ void pacto_sdl_tamano(PactoVentana *v, int32_t *t) {
 bool pacto_sdl_titulo(PactoVentana *v, const uint8_t *t) { return SDL_SetWindowTitle(v->w, (const char *)t); }
 
 bool pacto_sdl_completa(PactoVentana *v, bool si) { return SDL_SetWindowFullscreen(v->w, si); }
+
+// ¿Hay algo de la ventana a la vista? Minimizada, tapada entera o en otro escritorio, no.
+bool pacto_sdl_se_ve(PactoVentana *v) {
+    return !(SDL_GetWindowFlags(v->w) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED));
+}
+
+// Con `si`, ni salvapantallas ni apagar la pantalla.
+bool pacto_sdl_en_vela(PactoVentana *v, bool si) {
+    (void)v;
+    return si ? SDL_DisableScreenSaver() : SDL_EnableScreenSaver();
+}
 
 // Sube los píxeles (0xAARRGGBB) y los enseña. Falso si no hay an * al.
 bool pacto_sdl_ensena(PactoVentana *v, const uint32_t *px, uint64_t n, int32_t an, int32_t al) {
