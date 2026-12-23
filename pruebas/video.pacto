@@ -8,7 +8,7 @@ use medios.ventana.lienzo
 // Prueba un vídeo sin ventana: pide el fichero, a qué segundo saltar, la velocidad y cuántos segundos verlo. Escribe cómo
 // ha ido y guarda en cuadro.bmp lo último que se vio.
 
-fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { extern, console.print, console.read, alloc, clock.read, fs.read, fs.write } {
+fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { extern, console.print, console.read, alloc, clock.read, fs.read, fs.write, par } {
     let nombre = c.read_line().unwrap_or("");
     let salto = c.read_line().unwrap_or("0").parse_int().unwrap_or(0);
     let por_cien = c.read_line().unwrap_or("100").parse_int().unwrap_or(100);
@@ -34,7 +34,7 @@ fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[
             if cuadros == 0 { primero = sdl.ahora() - t0; }
             cuadros += 1;
             let a = sdl.ahora();
-            let _p = video.pinta(ref p.v, mut l.px, 1280, 720, 0, 0, 1280, 720);
+            let _p = video.pinta(mut p.v, mut l.px, 1280, 720, 0, 0, 1280, 720);
             video.subtitula(ref p.v, mut l.px, 1280, 720, 0, 0, 1280, 720, p.t, 1.0);
             pintar += sdl.ahora() - a;
             match video.cuando(ref p.v, -1) {

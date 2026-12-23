@@ -26,6 +26,8 @@ pub type Cine {
     saltando: Bool,
     /// No queda nada por leer.
     leido: Bool,
+    /// Ya no se puede leer más hasta que se enseñe algo.
+    lleno: Bool,
     /// Lo que se atrasa el sonido respecto a la imagen, en segundos.
     atraso: F64,
     con_sonido: Bool,
@@ -36,7 +38,7 @@ pub fn nuevo(v: Video) -> Cine effects { extern, alloc } {
     let mut con_sonido = false;
     for p in video.pistas(ref v) { if p.puesta and es_sonido(ref p) { con_sonido = true; } }
     Cine {
-        v: v, t: 0.0, ms: 0, velocidad: 1.0, en_marcha: true, son_hasta: 0.0, estira: estira.nuevo(), saltando: true, leido: false, atraso: 0.0,
+        v: v, t: 0.0, ms: 0, velocidad: 1.0, en_marcha: true, son_hasta: 0.0, estira: estira.nuevo(), saltando: true, leido: false, lleno: false, atraso: 0.0,
         con_sonido: con_sonido,
     }
 }
@@ -59,6 +61,7 @@ pub fn salta(c: mut Cine, s: ref Sonido, t: F64) effects { extern, alloc, fs.rea
     c.estira = estira.nuevo();
     c.saltando = true;
     c.leido = false;
+    c.lleno = false;
 }
 
 /// Para o sigue.
@@ -81,21 +84,26 @@ pub fn elige_sonido(c: mut Cine, s: ref Sonido, cual: I32) effects { extern, all
     salta(mut c, ref s, t);
 }
 
-/// Manda a los altavoces el sonido que haya. Si empieza más tarde de lo que toca, rellena con silencio.
+/// Manda a los altavoces el sonido que haya. Si empieza más tarde de lo que toca, manda antes un poco de silencio.
 fn oye(c: mut Cine, s: ref Sonido) effects { extern, alloc } {
-    let mut m: List[I16] = [];
-    for i in 0..9600 { m.push(0); let _i = i; }
+    let toca = c.son_hasta + estira.dentro(ref c.estira) / 48000.0;
     let mut t = 0.0;
-    let n = video.sonido(ref c.v, mut m, mut t);
-    if n == 0 { return (); }
-    let mut trozo: List[I16] = [];
-    let hueco = t - c.son_hasta - estira.dentro(ref c.estira) / 48000.0;
-    if hueco > 0.04 and hueco < 600.0 {
-        let faltan: U64 = (if hueco > 2.0 { 2.0 } else { hueco } * 48000.0).to_i64();
-        for i in 0..faltan * 2 { trozo.push(0); let _i = i; }
-        t -= faltan.to_f64() / 48000.0;
+    match video.cuando_suena(ref c.v) {
+        Some(x) => { t = x; },
+        None => { return (); },
     }
-    for i in 0..n * 2 { trozo.push(m[i]); }
+    let hueco = t - toca;
+    let mut trozo: List[I16] = [];
+    if hueco > 0.04 and hueco < 600.0 {
+        let faltan: U64 = (if hueco > 0.3 { 0.3 } else { hueco } * 48000.0).to_i64();
+        for _i in 0..faltan * 2 { trozo.push(0); }
+        t = toca;
+    } else {
+        let mut m: List[I16] = [];
+        for _i in 0..9600 { m.push(0); }
+        let n = video.sonido(ref c.v, mut m, mut t);
+        for i in 0..n * 2 { trozo.push(m[i]); }
+    }
     if c.velocidad == 1.0 {
         let _p = sdl.poner(ref s, ref trozo);
         c.son_hasta = t + (trozo.len() / 2).to_f64() / 48000.0;
@@ -113,9 +121,9 @@ pub fn alimenta(c: mut Cine, s: ref Sonido, ms: U64) effects { extern, alloc, cl
     let mut sigue = not c.leido;
     while sigue {
         match video.anda(ref c.v) {
-            Marcha.Lleno => { sigue = false; },
+            Marcha.Lleno => { sigue = false; c.lleno = true; },
             Marcha.Acabado => { sigue = false; c.leido = true; },
-            Marcha.Avanza => {},
+            Marcha.Avanza => { c.lleno = false; },
         }
         // Con la imagen y un cuarto de segundo de sonido basta por ahora.
         if c.con_sonido and sdl.pendientes(ref s) < 14400 { oye(mut c, ref s); }
@@ -132,8 +140,9 @@ pub fn late(c: mut Cine, s: ref Sonido) -> Bool effects { extern, clock.read } {
     c.ms = ahora;
     let mut nuevo = false;
     if c.saltando {
-        // El primer cuadro sale en cuanto llega, aunque esté en pausa.
-        if video.en_cola(ref c.v) > 0 or c.v.ancho == 0 or c.leido {
+        // El primer cuadro sale en cuanto llega, aunque esté en pausa. Si ya no va a llegar, se queda el que había: pasa en
+        // los menús de DVD, que son una sola imagen con música.
+        if video.en_cola(ref c.v) > 0 or c.v.ancho == 0 or c.leido or c.lleno {
             nuevo = video.pasa(ref c.v);
             c.saltando = false;
         }
@@ -148,8 +157,12 @@ pub fn late(c: mut Cine, s: ref Sonido) -> Bool effects { extern, clock.read } {
             let falla = oido - calculo;
             c.t = if falla > 0.12 or falla < -0.12 { oido } else { calculo + falla * 0.05 };
         } else {
-            // Sin sonido en la cola solo avanza si ya no va a haberlo o si hay imagen que enseñar.
-            if not c.con_sonido or c.leido or c.son_hasta + 0.5 < c.t { if paso < 0.5 { c.t += paso * c.velocidad; } }
+            // Sin sonido en la cola solo avanza si ya no va a haberlo o si no puede llegar más hasta que se enseñe algo:
+            // pasa cuando el sonido empieza tarde, tiene un hueco o acaba antes.
+            if paso < 0.5 and (not c.con_sonido or c.leido or c.lleno and video.en_cola(ref c.v) > 0) {
+                c.t += paso * c.velocidad;
+                if c.son_hasta < c.t { c.son_hasta = c.t; }
+            }
         }
     }
     let mut sigue = true;
@@ -172,6 +185,18 @@ pub fn un_cuadro(c: mut Cine, s: ref Sonido) -> Bool effects { extern } {
         None => {},
     }
     hay
+}
+
+/// Vuelve al cuadro anterior y se queda en él.
+pub fn cuadro_atras(c: mut Cine, s: ref Sonido) effects { extern, alloc, fs.read } {
+    marcha(mut c, ref s, false);
+    let mut t = c.t;
+    match video.cuando(ref c.v, -1) { Some(x) => { t = x; }, None => {}, }
+    let mut dura = 0.04;
+    if c.v.por_mil > 0 { dura = 1000.0 / c.v.por_mil.to_f64(); }
+    match video.cuando(ref c.v, 0) { Some(x) => { if x > t and x - t < 0.5 { dura = x - t; } }, None => {}, }
+    // A mitad del cuadro anterior: al saltar sale el que se estaría viendo en ese momento.
+    salta(mut c, ref s, t - dura * 0.5);
 }
 
 /// Se ha acabado: no queda nada por leer, por ver ni por oír.

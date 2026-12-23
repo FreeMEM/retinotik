@@ -16,10 +16,14 @@ extern "C" lib "ffmpeg" {
     fn pacto_video_anda(v: ref VideoC) -> I32 effects { alloc, fs.read };
     fn pacto_video_en_cola(v: ref VideoC) -> I32;
     fn pacto_video_cuando(v: ref VideoC, i: I32) -> F64;
+    fn pacto_video_cuando_suena(v: ref VideoC) -> F64;
     fn pacto_video_pasa(v: ref VideoC) -> Bool;
     fn pacto_video_sonido(v: ref VideoC, m: mut List[I16], n: U64, t: mut Array[F64, 1]) -> I32;
     fn pacto_video_salta(v: ref VideoC, t: F64) -> Bool effects { alloc, fs.read };
-    fn pacto_video_fuera(v: ref VideoC, ruta: ref Text) -> Bool effects { alloc, fs.read };
+    fn pacto_video_fuera(v: ref VideoC, d: ref List[U8], n: U64) -> Bool effects { alloc };
+    fn pacto_video_hdr(v: ref VideoC) -> I32;
+    fn pacto_video_tabla(v: ref VideoC, tabla: mut List[U64], n: U64) -> Bool effects { alloc };
+    fn pacto_video_recorta(v: ref VideoC, an: F64, al: F64);
     fn pacto_video_pinta(v: ref VideoC, px: mut List[U32], n: U64, lan: I32, lal: I32, x: I32, y: I32, an: I32, al: I32) -> Bool effects { alloc };
     fn pacto_video_subtitula(v: ref VideoC, px: mut List[U32], n: U64, lan: I32, lal: I32, x: I32, y: I32, an: I32, al: I32, t: F64, tamano: F64) effects { alloc };
 }
@@ -36,6 +40,8 @@ pub type Video {
     por_mil: I32,
     pistas: I32,
     capitulos: I32,
+    /// Los colores de pantalla del HDR. Vacía si no hace falta.
+    tabla: List[U64],
 }
 
 pub enum Clase { Imagen, Sonido, Subtitulos, Otra }
@@ -76,7 +82,7 @@ pub fn abrir(leer: ref Key[FsRead], nombre: ref Text) -> Result[Video, Text] eff
                 let mut s: Array[F64, 1] = [0.0];
                 let mut d: Array[I32, 5] = Array.fill(0);
                 unsafe "escribe un número y cinco, y hay sitio" { pacto_video_datos(ref v, mut s, mut d) };
-                Ok(Video { v: v, dura: s[0], ancho: d[0], alto: d[1], por_mil: d[2], pistas: d[3], capitulos: d[4] })
+                Ok(Video { v: v, dura: s[0], ancho: d[0], alto: d[1], por_mil: d[2], pistas: d[3], capitulos: d[4], tabla: [] })
             },
         },
     }
@@ -124,15 +130,10 @@ pub fn elige_subtitulos(v: ref Video, cual: I32) -> Bool effects { extern, alloc
     unsafe "la función comprueba la pista" { pacto_video_elige(ref v.v, 3, cual) }
 }
 
-/// Pone los subtítulos de otro fichero de la carpeta.
-pub fn subtitulos_de(v: ref Video, leer: ref Key[FsRead], nombre: ref Text) -> Bool effects { extern, alloc, fs.read } {
-    match unsafe "la ruta solo se da a FFmpeg para abrir este fichero" { leer.ruta_c(nombre) } {
-        Err(_) => false,
-        Ok(ruta) => match ruta.con_cero() {
-            None => false,
-            Some(z) => unsafe "z acaba en cero" { pacto_video_fuera(ref v.v, ref z) },
-        },
-    }
+/// Pone los subtítulos de un fichero aparte, que llega ya leído y en UTF-8.
+pub fn subtitulos_de(v: ref Video, d: ref List[U8]) -> Bool effects { extern, alloc } {
+    let n = d.len();
+    unsafe "la función lee solo esos n bytes y se queda su propia copia de lo que saca" { pacto_video_fuera(ref v.v, ref d, n) }
 }
 
 /// Lee y descifra un poco más.
@@ -152,6 +153,12 @@ pub fn cuando(v: ref Video, i: I32) -> Option[F64] effects { extern } {
     if t == t { Some(t) } else { None }
 }
 
+/// El segundo en el que empieza el sonido que está a la espera.
+pub fn cuando_suena(v: ref Video) -> Option[F64] effects { extern } {
+    let t = unsafe "el vídeo está abierto" { pacto_video_cuando_suena(ref v.v) };
+    if t == t { Some(t) } else { None }
+}
+
 /// Pasa al siguiente cuadro de la cola; da false si no hay.
 pub fn pasa(v: ref Video) -> Bool effects { extern } { unsafe "el vídeo está abierto" { pacto_video_pasa(ref v.v) } }
 
@@ -167,10 +174,69 @@ pub fn sonido(v: ref Video, m: mut List[I16], t: mut F64) -> U64 effects { exter
 /// Salta a ese segundo exacto: lo que haya antes no sale.
 pub fn salta(v: ref Video, t: F64) -> Bool effects { extern, alloc, fs.read } { unsafe "el vídeo está abierto" { pacto_video_salta(ref v.v, t) } }
 
+/// Qué parte del cuadro se enseña a partir de ahora, a lo ancho y a lo alto, desde su centro: 1.0 es entero.
+pub fn recorta(v: ref Video, an: F64, al: F64) effects { extern } { unsafe "el vídeo está abierto" { pacto_video_recorta(ref v.v, an, al) } }
+
 /// Pinta el cuadro que toca en la caja (x, y, an, al) de un lienzo de `lan` por `lal`.
-pub fn pinta(v: ref Video, px: mut List[U32], lan: I32, lal: I32, x: I32, y: I32, an: I32, al: I32) -> Bool effects { extern, alloc } {
+pub fn pinta(v: mut Video, px: mut List[U32], lan: I32, lal: I32, x: I32, y: I32, an: I32, al: I32) -> Bool effects { extern, alloc, par } {
     let n = px.len();
-    unsafe "la función comprueba que la caja cabe en esos píxeles" { pacto_video_pinta(ref v.v, mut px, n, lan, lal, x, y, an, al) }
+    let bien = unsafe "la función comprueba que la caja cabe en esos píxeles" { pacto_video_pinta(ref v.v, mut px, n, lan, lal, x, y, an, al) };
+    if not bien { return false; }
+    let hdr = unsafe "el vídeo está abierto" { pacto_video_hdr(ref v.v) };
+    if hdr == 2 or hdr == 1 and v.tabla.len() == 0 { if not prepara_tabla(mut v) { return false; } }
+    if hdr > 0 { pasa_a_pantalla(ref v.tabla, mut px, lan, y * lan + x, an, al); }
+    true
+}
+
+fn prepara_tabla(v: mut Video) -> Bool effects { extern, alloc } {
+    if v.tabla.len() == 0 { for i in 0..274625 { v.tabla.push(0); let _i = i; } }
+    let n = v.tabla.len();
+    unsafe "escribe 65 por 65 por 65 números, y hay sitio" { pacto_video_tabla(ref v.v, mut v.tabla, n) }
+}
+
+/// Cambia los colores de HDR de una caja (V, Y y U, de diez bits) por los de la pantalla. La tabla solo tiene un color de
+/// cada 16: los de en medio salen de mezclar los cuatro más cercanos.
+fn pasa_a_pantalla(tabla: ref List[U64], px: mut List[U32], lan: I32, primero: I32, an: I32, al: I32) effects { par } {
+    let desde: U64 = primero;
+    let hasta: U64 = primero + (al - 1) * lan + an;
+    let ancho: U64 = an;
+    let linea: U64 = lan;
+    let llena = an == lan;
+    par for i in desde..hasta with mut px {
+        if llena or (i - desde) % linea < ancho {
+            let p: U64 = px[i];
+            let cv = (p >> 20) & 1023;
+            let cy = (p >> 10) & 1023;
+            let cu = p & 1023;
+            let fv = cv & 15;
+            let fy = cy & 15;
+            let fu = cu & 15;
+            let base = (cv >> 4) * 4225 + (cy >> 4) * 65 + (cu >> 4);
+            // De mayor a menor, lo que falta en cada color y lo que hay que andar en la tabla.
+            let mut f1 = fv;
+            let mut f2 = fy;
+            let mut f3 = fu;
+            let mut p1: U64 = 4225;
+            let mut p2: U64 = 65;
+            if fv >= fy {
+                if fy < fu {
+                    f3 = fy;
+                    if fv >= fu { f2 = fu; p2 = 1; } else { f1 = fu; p1 = 1; f2 = fv; p2 = 4225; }
+                }
+            } else {
+                if fv >= fu {
+                    f1 = fy; p1 = 65; f2 = fv; p2 = 4225;
+                } else {
+                    f3 = fv;
+                    if fy >= fu { f1 = fy; p1 = 65; f2 = fu; p2 = 1; } else { f1 = fu; p1 = 1; f2 = fy; p2 = 65; }
+                }
+            }
+            let c = tabla[base] * (16 - f1) + tabla[base + p1] * (f1 - f2) + tabla[base + p1 + p2] * (f2 - f3) + tabla[base + 4291] * f3
+                + 562950221856896;
+            // Lo último que se suma es medio punto en cada color, para redondear.
+            px[i] = 4278190080 | ((c >> 34) & 16711680) | ((c >> 21) & 65280) | ((c >> 8) & 255);
+        }
+    }
 }
 
 /// Pinta los subtítulos del segundo `t` en esa caja. `tamano` agranda la letra; 1.0 es lo normal.

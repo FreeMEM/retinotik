@@ -22,7 +22,55 @@ pub fn abrir(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Fa
     let db = sqlite.abrir(ref leer, ref escribir, ref "videos.db")?;
     let nada: List[Dato] = [];
     sqlite.ejecutar(ref db, ref "create table if not exists vistos (ruta text primary key, segundo integer not null, dura integer not null)", ref nada)?;
+    sqlite.ejecutar(ref db, ref "create table if not exists elegido (sitio text not null, que text not null, valor text not null, primary key (sitio, que))", ref nada)?;
     Ok(db)
+}
+
+/// La carpeta de un fichero, o "".
+fn carpeta_de(ruta: ref Text) -> Text effects { alloc } {
+    let mut c = "";
+    let mut antes = "";
+    for t in ruta.split("/") {
+        if antes != "" { c = c + antes + "/"; }
+        antes = t.copy();
+    }
+    c
+}
+
+fn apunta_en(db: ref Db, sitio: Text, que: ref Text, valor: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let v = [Dato.Texto(sitio), Dato.Texto(que.copy()), Dato.Texto(valor.copy())];
+    sqlite.ejecutar(ref db, ref "insert or replace into elegido values (?, ?, ?)", ref v)
+}
+
+fn lee_de(db: ref Db, sitio: Text, que: ref Text) -> Text effects { extern, alloc, fs.read, fs.write } {
+    let v = [Dato.Texto(sitio), Dato.Texto(que.copy())];
+    match sqlite.consultar(ref db, ref "select valor from elegido where sitio = ? and que = ?", ref v) {
+        Ok(l) => if l.len() == 0 { "" } else { match l[0][0] { Dato.Texto(t) => t.copy(), _ => "", } },
+        Err(_) => "",
+    }
+}
+
+/// Apunta lo que se ha elegido viendo un vídeo ("sonido", "subtitulos"): vale para él y para los demás de su carpeta.
+pub fn elige(db: ref Db, ruta: ref Text, que: ref Text, valor: ref Text) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
+    apunta_en(ref db, "v:" + ruta, ref que, ref valor)?;
+    apunta_en(ref db, "c:" + carpeta_de(ref ruta), ref que, ref valor)
+}
+
+/// Lo que se eligió para un vídeo o, si nunca se tocó, lo último que se eligió en su carpeta. "" si nada.
+pub fn elegido(db: ref Db, ruta: ref Text, que: ref Text) -> Text effects { extern, alloc, fs.read, fs.write } {
+    let suyo = lee_de(ref db, "v:" + ruta, ref que);
+    if suyo != "" { suyo } else { lee_de(ref db, "c:" + carpeta_de(ref ruta), ref que) }
+}
+
+/// Un número que vale para todos los vídeos, como el volumen.
+pub fn pon_ajuste(db: ref Db, que: ref Text, valor: I64) effects { extern, alloc, fs.read, fs.write } {
+    let v = valor.to_text();
+    let _a = apunta_en(ref db, "todo", ref que, ref v);
+}
+
+/// Lee un número de `pon_ajuste`, o da `si_no` si nunca se apuntó.
+pub fn ajuste(db: ref Db, que: ref Text, si_no: I64) -> I64 effects { extern, alloc, fs.read, fs.write } {
+    lee_de(ref db, "todo", ref que).parse_int().unwrap_or(si_no)
 }
 
 fn extension(ruta: ref Text) -> Text effects { alloc } {
@@ -41,7 +89,15 @@ pub fn es_video(ruta: ref Text) -> Bool effects { alloc } {
 }
 
 /// ¿Parece un fichero de subtítulos?
-pub fn es_subtitulo(ruta: ref Text) -> Bool effects { alloc } { ["SRT", "ASS", "SSA", "VTT", "SUB", "SMI", "MPL"].contains(extension(ref ruta)) }
+pub fn es_subtitulo(ruta: ref Text) -> Bool effects { alloc } { ["IDX", "SRT", "ASS", "SSA", "VTT", "SUB", "SMI", "MPL"].contains(extension(ref ruta)) }
+
+/// El nombre sin su extensión, con el punto.
+pub fn sin_extension(ruta: ref Text) -> Text effects { alloc } {
+    let partes = ruta.split(".");
+    let mut r = "";
+    for i in 0..partes.len() - 1 { r = r + partes[i] + "."; }
+    r
+}
 
 /// Los subtítulos que van con un vídeo: los que se llaman como él, con lo que sea detrás.
 pub fn subtitulos_de(ficheros: ref List[Text], ruta: ref Text) -> List[Text] effects { alloc } {
@@ -49,7 +105,17 @@ pub fn subtitulos_de(ficheros: ref List[Text], ruta: ref Text) -> List[Text] eff
     let mut raiz = partes[0].copy();
     for i in 1..partes.len() - 1 { raiz = raiz + "." + partes[i]; }
     let mut l: List[Text] = [];
-    for f in ficheros { if f.starts_with(raiz) and es_subtitulo(ref f) { l.push(f.copy()); } }
+    for f in ficheros {
+        let mut suyo = false;
+        // "Capítulo 10.srt" no es de "Capítulo 1".
+        for s in [".", " ", "_", "-", "[", "("] { if f.starts_with(raiz + s) { suyo = true; } }
+        // El ".sub" que va con un ".idx" son sus dibujos, no otros subtítulos.
+        if suyo and extension(ref f) == "SUB" {
+            let raiz_f = sin_extension(ref f);
+            for g in ficheros { if g != f and extension(ref g) == "IDX" and sin_extension(ref g) == raiz_f { suyo = false; } }
+        }
+        if suyo and es_subtitulo(ref f) { l.push(f.copy()); }
+    }
     l
 }
 

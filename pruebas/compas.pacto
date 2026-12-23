@@ -1,0 +1,36 @@
+module medios.pruebas.compas level 1
+
+use bibliotecas.sdl
+use bibliotecas.video
+use medios.video.cine
+
+// Mide si la imagen y el sonido van a la par. Pone un vídeo que da un destello blanco a la vez que un pitido y escribe
+// en qué milisegundo se enseña cada destello. Con SDL_AUDIODRIVER=disk el sonido va a un fichero, y ahí se ve cuándo
+// habría salido cada pitido. Pide por teclado el vídeo (dentro de --root), la velocidad en tantos por ciento y el
+// milisegundo al que saltar.
+
+fn main(c: Key[Console], leer: Key[FsRead], _tiempo: Key[Clock]) -> Result[(), Text] effects { extern, console.print, console.read, alloc, clock.read, fs.read, par } {
+    let nombre = c.read_line().unwrap_or("");
+    let velocidad = c.read_line().unwrap_or("").parse_int().unwrap_or(100).to_f64() / 100.0;
+    let salto = c.read_line().unwrap_or("").parse_int().unwrap_or(0).to_f64() / 1000.0;
+    let v = video.abrir(ref leer, ref nombre)?;
+    let s = sdl.abrir_sonido(48000, 2)?;
+    let abre = sdl.ahora();
+    let mut k = cine.nuevo(v);
+    cine.marcha(mut k, ref s, true);
+    if velocidad != 1.0 { cine.pon_velocidad(mut k, ref s, velocidad); }
+    if salto > 0.0 { cine.salta(mut k, ref s, salto); }
+    let mut px: List[U32] = [];
+    for _i in 0..1024 { px.push(0); }
+    let mut habia = false;
+    while not cine.acabado(ref k, ref s) and sdl.ahora() - abre < 30000 {
+        cine.alimenta(mut k, ref s, 10);
+        if cine.late(mut k, ref s) and video.pinta(mut k.v, mut px, 32, 32, 0, 0, 32, 32) {
+            let hay = px[528] & 255 > 128;
+            if hay and not habia { c.print("luz " + (sdl.ahora() - abre).to_text() + " " + k.t.to_text()); }
+            habia = hay;
+        }
+        sdl.esperar(2);
+    }
+    Ok(())
+}

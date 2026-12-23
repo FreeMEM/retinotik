@@ -9,10 +9,11 @@ use medios.ventana.sala
 //
 // En la lista, escribir busca e Intro abre. Con un vídeo: espacio para y sigue; las flechas saltan 5 segundos, o 60 con
 // Mayús, y cambian el volumen; AvPág y RePág van por capítulos; a y s cambian el sonido y los subtítulos; t, el tamaño de
-// la letra; + - y 0, la velocidad; el punto pasa un cuadro; g y h ajustan la imagen al sonido; c guarda una captura; n y p
+// la letra; + - y 0, la velocidad; el punto pasa un cuadro; la coma vuelve uno; g y h ajustan la imagen al sonido; j y k,
+// los subtítulos; z cambia cómo llena la ventana; b marca un trozo que se repite; F1 enseña las teclas; c guarda una captura; n y p
 // pasan al siguiente y al anterior; m calla; f llena la pantalla; l o Tabulador enseñan la lista; Control+Q sale.
 
-fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { extern, alloc, clock.read, fs.read, fs.write } {
+fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { extern, alloc, clock.read, fs.read, fs.write, par } {
     let db = sala.abre_vistos(ref leer, ref escribir)?;
     let v = sdl.abrir_ventana(ref "Vídeo", 1280, 720)?;
     let s = sdl.abrir_sonido(48000, 2)?;
@@ -20,10 +21,18 @@ fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result
     let mut a = sala.nueva(ref leer, ref db);
     let _v = sdl.volumen(ref s, a.volumen * a.volumen);
     let mut l = lienzo.nuevo(1280, 720);
+    let mut vela = false;
+    let mut se_veia = true;
     while not a.acaba {
         let m = sdl.tamano(ref v);
         if m[0] != l.an or m[1] != l.al { if m[0] > 0 and m[1] > 0 { l = lienzo.nuevo(m[0], m[1]); a.sucia = true; } }
-        let mut espera: I32 = if a.cine.len() == 0 { 50 } else { 2 };
+        let visible = sdl.se_ve(ref v);
+        if visible and not se_veia { a.sucia = true; }
+        se_veia = visible;
+        // Que no salte el salvapantallas en mitad de la película.
+        let viendo = visible and a.cine.len() > 0 and a.cine[0].en_marcha;
+        if viendo != vela { vela = viendo; let _v = sdl.en_vela(ref v, vela); }
+        let mut espera: I32 = if a.cine.len() == 0 { 50 } else { if visible { 2 } else { 10 } };
         let mut hay = true;
         while hay {
             match sdl.evento(ref v, espera) {
@@ -32,7 +41,7 @@ fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result
             }
             espera = 0;
         }
-        if sala.late(mut a, ref leer, ref s, ref db, ref v, l.an, l.al) {
+        if sala.late(mut a, ref leer, ref s, ref db, ref v, l.an, l.al) and visible {
             sala.pinta(mut l, mut t, mut a);
             let _e = sdl.ensenar(ref v, ref l.px, l.an, l.al);
         }

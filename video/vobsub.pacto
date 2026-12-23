@@ -1,0 +1,326 @@
+module medios.video.vobsub level 1
+
+use medios.bytes
+use medios.ventana.lienzo
+use medios.ventana.lienzo.{Lienzo}
+
+// Los subtítulos de DVD sueltos (VobSub). El `.idx` es un texto que dice cuándo sale cada rótulo y en qué sitio del `.sub`
+// está; el `.sub` lleva los rótulos dibujados, con cuatro colores, metidos en los paquetes del DVD.
+
+type Rotulo { desde: F64, sitio: U64 }
+
+type Idioma { nombre: Text, numero: U64, rotulos: List[Rotulo] }
+
+/// Un rótulo ya dibujado: cada punto es uno de cuatro colores.
+type Dibujo {
+    x: I32,
+    y: I32,
+    an: I32,
+    al: I32,
+    px: List[U8],
+    color: Array[U32, 4],
+    opaco: Array[U32, 4],
+    ini: F64,
+    fin: F64,
+}
+
+pub type Vobsub {
+    an: I32,
+    al: I32,
+    paleta: List[U32],
+    idiomas: List[Idioma],
+    idioma: U64,
+    datos: List[U8],
+    /// El rótulo que está dibujado; -1, ninguno.
+    puesto: I64,
+    dibujo: List[Dibujo],
+}
+
+/// Un número en hexadecimal; los espacios no cuentan.
+fn hexa(t: ref Text) -> U64 effects { alloc } {
+    let mut v: U64 = 0;
+    for b in t.bytes() {
+        let c: U64 = b;
+        let n: U64 = if c >= 48 and c <= 57 { c - 48 } else { if c >= 97 and c <= 102 { c - 87 } else { if c >= 65 and c <= 70 { c - 55 } else { 16 } } };
+        if n < 16 { v = ((v & 68719476735) << 4) | n; }
+    }
+    v
+}
+
+fn numero(l: ref List[Text], i: U64) -> I64 { if i < l.len() { l[i].trim().parse_int().unwrap_or(-1) } else { -1 } }
+
+/// Los segundos de "algo: HH:MM:SS:mmm", o menos de cero si no se entiende.
+fn momento(t: ref Text) -> F64 effects { alloc } {
+    let p = t.split(":");
+    let mut total: I64 = 0;
+    let mut k: U64 = 1;
+    while k < 5 {
+        let n = numero(ref p, k);
+        if n < 0 or n > 999 { return -1.0; }
+        total = total * (if k == 4 { 1000 } else { 60 }) + n;
+        k += 1;
+    }
+    total.to_f64() / 1000.0
+}
+
+/// Lee el `.idx`, ya en UTF-8, y se queda con los datos del `.sub`. `None` si ahí no hay rótulos.
+pub fn abrir(idx: ref Text, datos: List[U8]) -> Option[Vobsub] effects { alloc } {
+    let mut v = Vobsub { an: 720, al: 576, paleta: [], idiomas: [], idioma: 0, datos: datos, puesto: -1, dibujo: [] };
+    let mut quiere: I64 = 0;
+    let mut mas: F64 = 0.0;
+    for l in idx.lines() {
+        let linea = l.trim();
+        let p = linea.split(":");
+        if linea.starts_with("size:") {
+            let m = p[1].split("x");
+            let an = numero(ref m, 0);
+            let al = numero(ref m, 1);
+            if an > 0 and an < 8192 and al > 0 and al < 8192 { v.an = an; v.al = al; }
+        }
+        if linea.starts_with("palette:") {
+            v.paleta = [];
+            for c in p[1].split(",") { let rgb: U32 = hexa(ref c) & 16777215; v.paleta.push(4278190080 | rgb); }
+        }
+        if linea.starts_with("langidx:") { quiere = numero(ref p, 1); }
+        if linea.starts_with("id:") {
+            let q = p[1].split(",");
+            let n = numero(ref p, 2);
+            v.idiomas.push(Idioma { nombre: q[0].trim().copy(), numero: if n < 0 { 0 } else { n }, rotulos: [] });
+            mas = 0.0;
+        }
+        // Un retraso vale para los rótulos que vienen detrás.
+        if linea.starts_with("delay:") {
+            let menos = linea.contains("-");
+            let mut t = "";
+            for b in linea.split("-") { t = t + b; }
+            let d = momento(ref t);
+            if d > 0.0 { mas += if menos { -d } else { d }; }
+        }
+        if linea.starts_with("timestamp:") {
+            let q = linea.split(",");
+            let t = momento(ref q[0]);
+            if t >= 0.0 and q.len() > 1 and q[1].contains("filepos:") {
+                let r = q[1].split(":");
+                if v.idiomas.len() == 0 { v.idiomas.push(Idioma { nombre: "", numero: 0, rotulos: [] }); }
+                let cual = v.idiomas.len() - 1;
+                v.idiomas[cual].rotulos.push(Rotulo { desde: t + mas, sitio: hexa(ref r[1]) });
+            }
+        }
+    }
+    let mut hay = false;
+    // Se empieza por el idioma que dice el fichero, si lleva algo.
+    for i in 0..v.idiomas.len() {
+        if v.idiomas[i].rotulos.len() > 0 {
+            let suyo: I64 = v.idiomas[i].numero;
+            if not hay or suyo == quiere { v.idioma = i; }
+            hay = true;
+        }
+    }
+    if hay { Some(v) } else { None }
+}
+
+/// Pasa al idioma siguiente. `false` si era el último.
+pub fn otro_idioma(v: mut Vobsub) -> Bool {
+    for i in v.idioma + 1..v.idiomas.len() {
+        if v.idiomas[i].rotulos.len() > 0 {
+            v.idioma = i;
+            v.puesto = -1;
+            v.dibujo = [];
+            return true;
+        }
+    }
+    false
+}
+
+/// Vuelve al primer idioma que lleve algo.
+pub fn primer_idioma(v: mut Vobsub) {
+    let mut k: U64 = 0;
+    while k + 1 < v.idiomas.len() and v.idiomas[k].rotulos.len() == 0 { k += 1; }
+    v.idioma = k;
+    v.puesto = -1;
+    v.dibujo = [];
+}
+
+/// El idioma puesto, como lo llama el fichero ("es", "en").
+pub fn idioma(v: ref Vobsub) -> Text effects { alloc } { v.idiomas[v.idioma].nombre.copy() }
+
+/// Junta los trozos de un rótulo, que va repartido en paquetes del DVD.
+fn junta(d: ref List[U8], sitio: U64) -> List[U8] effects { alloc } {
+    let mut s: List[U8] = [];
+    let mut p = sitio;
+    let mut canal: U32 = 0;
+    let mut paquetes: U32 = 0;
+    let mut sigue = true;
+    while sigue and p < d.len() and paquetes < 1024 {
+        paquetes += 1;
+        let marca = bytes.u32b(ref d, p);
+        if marca == 442 {
+            // La cabecera del bloque: 14 bytes y relleno en MPEG-2, 12 en MPEG-1.
+            let relleno: U64 = bytes.u8(ref d, p + 13) & 7;
+            p += if bytes.u8(ref d, p + 4) & 192 == 64 { 14 + relleno } else { 12 };
+        } else {
+            sigue = marca >= 443 and marca <= 511;
+            let largo: U64 = bytes.u16b(ref d, p + 4);
+            let fin = p + 6 + largo;
+            if sigue and marca == 445 {
+                let cabecera: U64 = bytes.u8(ref d, p + 8);
+                let dentro = p + 9 + cabecera;
+                let suyo: U32 = bytes.u8(ref d, dentro);
+                if canal == 0 { canal = suyo; }
+                if suyo == canal { for i in dentro + 1..fin { if i < d.len() { s.push(d[i]); } } }
+                if s.len() >= 2 {
+                    let total: U64 = bytes.u16b(ref s, 0);
+                    if s.len() >= total { sigue = false; }
+                }
+            }
+            p = fin;
+        }
+    }
+    s
+}
+
+/// Medio byte de la posición `i`, contada en medios bytes. Pasado el final, 0.
+fn medio(s: ref List[U8], i: U64) -> U32 {
+    let b: U32 = bytes.u8(ref s, i / 2);
+    if i % 2 == 0 { b >> 4 } else { b & 15 }
+}
+
+/// Desempaqueta una línea: cada tramo dice cuántos puntos seguidos son del mismo color.
+fn desempaqueta(s: ref List[U8], desde: mut U64, px: mut List[U8], primero: U64, an: U64) {
+    let mut p = desde * 2;
+    let mut x: U64 = 0;
+    while x < an {
+        let mut n = medio(ref s, p);
+        p += 1;
+        let mut corto: U32 = 4;
+        for k in 0..3 {
+            if n < corto { n = (n << 4) | medio(ref s, p); p += 1; corto = corto * 4; } else { corto = 0; }
+            let _k = k;
+        }
+        // Un tramo de cero llega hasta el final de la línea.
+        let tramo: U64 = n >> 2;
+        let hasta = if tramo == 0 or x + tramo > an { an } else { x + tramo };
+        let color: U8 = n & 3;
+        for i in x..hasta { px[primero + i] = color; }
+        x = hasta;
+    }
+    desde = (p + 1) / 2;
+}
+
+/// Dibuja un rótulo: primero sus órdenes (cuándo, dónde y con qué colores) y luego los puntos.
+fn dibuja(v: ref Vobsub, r: ref Rotulo) -> Option[Dibujo] effects { alloc } {
+    let s = junta(ref v.datos, r.sitio);
+    let mut d = Dibujo { x: 0, y: 0, an: 0, al: 0, px: [], color: [0, 0, 0, 0], opaco: [0, 0, 0, 0], ini: r.desde, fin: r.desde + 10.0 };
+    let mut par: U64 = 0;
+    let mut impar: U64 = 0;
+    let mut p: U64 = bytes.u16b(ref s, 2);
+    let mut sigue = p >= 4;
+    while sigue {
+        let cuando: F64 = bytes.u16b(ref s, p).to_f64() * 1024.0 / 90000.0;
+        let otra: U64 = bytes.u16b(ref s, p + 2);
+        let mut q = p + 4;
+        let mut orden = bytes.u8(ref s, q);
+        while q < s.len() and orden != 255 {
+            q += 1;
+            if orden == 1 { d.ini = r.desde + cuando; }
+            if orden == 2 { d.fin = r.desde + cuando; }
+            if orden == 3 or orden == 4 {
+                let c = bytes.u16b(ref s, q);
+                for k in 0..4 {
+                    let n = (c >> (k * 4)) & 15;
+                    if orden == 4 {
+                        d.opaco[k] = n * 17;
+                    } else {
+                        let cual: U64 = n;
+                        d.color[k] = if cual < v.paleta.len() { v.paleta[cual] } else { 4278190080 | (n * 1118481) };
+                    }
+                }
+                q += 2;
+            }
+            if orden == 5 {
+                let a = bytes.u32b(ref s, q);
+                let b = bytes.u32b(ref s, q + 2);
+                let x0: I32 = a >> 20;
+                let x1: I32 = (a >> 8) & 4095;
+                let y0: I32 = (b >> 12) & 4095;
+                let y1: I32 = b & 4095;
+                d.x = x0;
+                d.y = y0;
+                d.an = x1 - x0 + 1;
+                d.al = y1 - y0 + 1;
+                q += 6;
+            }
+            if orden == 6 { par = bytes.u16b(ref s, q); impar = bytes.u16b(ref s, q + 2); q += 4; }
+            // Cambiar de color a media línea no lo usa casi nadie: se salta.
+            if orden == 7 { let n: U64 = bytes.u16b(ref s, q); q += if n < 2 { 2 } else { n }; }
+            if orden > 7 { q = s.len(); }
+            orden = bytes.u8(ref s, q);
+        }
+        // Las órdenes van siempre hacia delante; la última se señala a sí misma.
+        sigue = otra > p and otra < s.len();
+        p = otra;
+    }
+    if d.an <= 0 or d.al <= 0 or d.an * d.al > 4194304 { return None; }
+    let an: U64 = d.an;
+    let al: U64 = d.al;
+    for i in 0..an * al { d.px.push(0); let _i = i; }
+    // Primero van las líneas pares y luego las impares, como en la tele.
+    for f in 0..al {
+        if f % 2 == 0 { desempaqueta(ref s, mut par, mut d.px, f * an, an); } else { desempaqueta(ref s, mut impar, mut d.px, f * an, an); }
+    }
+    Some(d)
+}
+
+/// Pinta el rótulo del segundo `t` sobre un vídeo que ocupa la caja `x, y, an, al`. Los rótulos se apoyan en `alto`, que es
+/// menos que `al` cuando hay algo pintado debajo.
+pub fn pinta(v: mut Vobsub, l: mut Lienzo, x: I32, y: I32, an: I32, al: I32, alto: I32, t: F64) effects { alloc } {
+    if an < 2 or al < 2 { return (); }
+    let i = v.idioma;
+    let mut busca = true;
+    while busca {
+        busca = false;
+        let mut cual: I64 = -1;
+        let mut suyo: F64 = -1.0;
+        for k in 0..v.idiomas[i].rotulos.len() {
+            let desde = v.idiomas[i].rotulos[k].desde;
+            if desde <= t and desde >= suyo { cual = k; suyo = desde; }
+        }
+        if cual != v.puesto {
+            v.puesto = cual;
+            v.dibujo = [];
+            if cual >= 0 {
+                match dibuja(ref v, ref v.idiomas[i].rotulos[cual]) { Some(d) => { v.dibujo.push(d); }, None => {}, }
+                // Un rótulo estropeado no quita el que hubiera: se olvida y se mira el de antes.
+                if v.dibujo.len() == 0 { v.idiomas[i].rotulos[cual].desde = 1000000000.0; busca = true; }
+            }
+        }
+    }
+    if v.dibujo.len() == 0 or t < v.dibujo[0].ini or t >= v.dibujo[0].fin { return (); }
+    // Los puntos de un DVD no son cuadrados: su imagen es 4:3 o 16:9. Si el vídeo está recortado, los rótulos no se aplastan.
+    let anf = an.to_f64();
+    let propia = v.an.to_f64() / v.al.to_f64();
+    let forma = if propia > 1.6 { propia } else { if anf / al.to_f64() > 1.6 { 16.0 / 9.0 } else { 4.0 / 3.0 } };
+    let ex = anf / v.an.to_f64();
+    let ey = anf / forma / v.al.to_f64();
+    let d = ref v.dibujo[0];
+    let arriba = (d.y * 2 + d.al) < v.al;
+    let sube = if arriba { 0.0 } else { alto.to_f64() - anf / forma };
+    let x0: I32 = (d.x.to_f64() * ex).to_i64();
+    let x1: I32 = ((d.x + d.an).to_f64() * ex).to_i64();
+    let y0: I32 = (d.y.to_f64() * ey + sube).to_i64();
+    let y1: I32 = ((d.y + d.al).to_f64() * ey + sube).to_i64();
+    for f in y0..y1 {
+        if f >= 0 and f < al and y + f >= l.y0 and y + f < l.y1 {
+            let o: I32 = (f - y0) * d.al / (y1 - y0);
+            for k in x0..x1 {
+                if k >= 0 and k < an and x + k >= l.x0 and x + k < l.x1 {
+                    let c: U64 = d.px[o * d.an + (k - x0) * d.an / (x1 - x0)];
+                    if d.opaco[c] > 0 {
+                        let s: U64 = (y + f) * l.an + x + k;
+                        l.px[s] = lienzo.mezcla(l.px[s], d.color[c], d.opaco[c]);
+                    }
+                }
+            }
+        }
+    }
+}

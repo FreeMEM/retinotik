@@ -1,0 +1,26 @@
+module medios.pruebas.rotulos level 1
+
+use medios.ventana.lienzo
+use medios.video.letras
+use medios.video.vobsub
+
+// Pinta subtítulos de DVD sueltos sin ningún vídeo detrás. La primera línea es el nombre, sin extensión; cada una de las
+// demás, un momento en milisegundos, y deja una foto con ese nombre en la que cada punto del DVD ocupa al menos dos.
+
+fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite]) -> Result[(), Text] effects { console.print, console.read, alloc, fs.read, fs.write } {
+    let nombre = c.read_line().unwrap_or("");
+    let idx = match leer.read_bytes(nombre + ".idx") { Ok(d) => d, Err(e) => { return Err(e.to_text()); }, };
+    let datos = match leer.read_bytes(nombre + ".sub") { Ok(d) => d, Err(e) => { return Err(e.to_text()); }, };
+    let bien = letras.a_utf8(ref idx);
+    let texto = bien.utf8().unwrap_or("");
+    let mut v = match vobsub.abrir(ref texto, datos) { Some(v) => v, None => { return Err("no lleva rótulos"); }, };
+    let mut ms = c.read_line().unwrap_or("").parse_int().unwrap_or(-1);
+    while ms >= 0 {
+        let mut l = lienzo.nuevo(1440, 1080);
+        vobsub.pinta(mut v, mut l, 0, 0, 1440, 1080, 1080, ms.to_f64() / 1000.0);
+        match escribir.write_bytes(ms.to_text() + ".bmp", lienzo.foto(ref l)) { Ok(_) => {}, Err(e) => { return Err(e.to_text()); }, }
+        ms = c.read_line().unwrap_or("").parse_int().unwrap_or(-1);
+    }
+    c.print(vobsub.idioma(ref v));
+    Ok(())
+}
