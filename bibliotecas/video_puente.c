@@ -39,6 +39,10 @@ typedef struct PactoVideo {
     double desde;       // tras un salto, lo de antes de este segundo se tira
     bool fin_leer, fin_v, fin_a;
     struct SwsContext *sws;
+    // Cuartos de vuelta a la derecha que hay que darle, y dónde se hace.
+    int giro;
+    uint32_t *papel;
+    int64_t papel_n;
     // Subtítulos de texto.
     ASS_Library *lib;
     ASS_Renderer *pinta;
@@ -88,6 +92,7 @@ void pacto_video_cierra(PactoVideo *v) {
     if (v->lib) ass_library_done(v->lib);
     avformat_close_input(&v->f);
     av_free(v->son);
+    av_free(v->papel);
     free(v);
 }
 
@@ -155,6 +160,8 @@ static bool pon_subtitulos(PactoVideo *v, int i) {
     return true;
 }
 
+static int giro_de(AVStream *s);
+
 PactoVideo *pacto_video_abre(const uint8_t *ruta) {
     av_log_set_callback(callado);
     PactoVideo *v = calloc(1, sizeof *v);
@@ -187,6 +194,7 @@ PactoVideo *pacto_video_abre(const uint8_t *ruta) {
     if (v->iv >= 0) {
         v->cv = descifra(v, v->iv, 0);
         if (!v->cv) v->iv = -1;
+        else v->giro = giro_de(v->f->streams[v->iv]);
     }
     int a = av_find_best_stream(v->f, AVMEDIA_TYPE_AUDIO, -1, v->iv, NULL, 0);
     if (a >= 0) pon_sonido(v, a);
@@ -212,8 +220,8 @@ void pacto_video_datos(PactoVideo *v, double *dura, int32_t *d) {
         double an = s->codecpar->width, al = s->codecpar->height;
         if (q.num > 0 && q.den > 0) an = an * q.num / q.den;
         AVRational c = av_guess_frame_rate(v->f, s, NULL);
-        d[0] = (int32_t)(an + 0.5);
-        d[1] = (int32_t)al;
+        d[0] = (int32_t)((v->giro & 1 ? al : an) + 0.5);
+        d[1] = (int32_t)((v->giro & 1 ? an : al) + 0.5);
         d[2] = c.num > 0 && c.den > 0 ? (int32_t)(1000.0 * c.num / c.den + 0.5) : 0;
     }
     d[3] = (int32_t)v->f->nb_streams;
@@ -476,19 +484,75 @@ static inline uint32_t mezcla(uint32_t a, uint32_t b, unsigned k) {
     return 0xFF000000u | rv | g;
 }
 
-// Pinta el cuadro que se está viendo en la caja (x, y, an, al) de un lienzo de `lan` por `lal` píxeles.
-bool pacto_video_pinta(PactoVideo *v, uint32_t *px, uint64_t n, int32_t lan, int32_t lal, int32_t x, int32_t y, int32_t an, int32_t al) {
-    if (!v->visto || an < 2 || al < 2 || x < 0 || y < 0 || lan <= 0 || lal <= 0 || an > lan - x || al > lal - y || n < (uint64_t)lan * (uint64_t)lal) return false;
-    AVFrame *c = v->visto;
+static int giro_de(AVStream *s) {
+    const AVPacketSideData *d = av_packet_side_data_get(s->codecpar->coded_side_data, s->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+    if (!d || d->size < 9 * sizeof(int32_t)) return 0;
+    double g = av_display_rotation_get((const int32_t *)(const void *)d->data);
+    if (isnan(g)) return 0;
+    return (((int)lround(-g / 90) % 4) + 4) % 4;
+}
+
+// Pasa un cuadro a an por al píxeles.
+static bool convierte(PactoVideo *v, AVFrame *c, uint32_t *px, int32_t paso, int32_t an, int32_t al) {
+#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(8, 3, 100)
+    // Esta manera reparte el trabajo entre núcleos y pasa el HDR a los colores de una pantalla normal.
+    if (!v->sws) {
+        v->sws = sws_alloc_context();
+        if (!v->sws) return false;
+        v->sws->threads = 0;
+        v->sws->flags = SWS_BICUBIC;
+    }
+    // Sin decirlo, los vídeos en alta definición salen con los colores de la televisión antigua.
+    if (c->colorspace == AVCOL_SPC_UNSPECIFIED) c->colorspace = c->height >= 720 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M;
+    if (c->colorspace == AVCOL_SPC_RGB) c->color_range = AVCOL_RANGE_JPEG;
+    AVFrame *d = av_frame_alloc();
+    if (!d) return false;
+    d->width = an; d->height = al; d->format = AV_PIX_FMT_BGRA;
+    d->data[0] = (uint8_t *)px; d->linesize[0] = paso * 4;
+    d->colorspace = AVCOL_SPC_RGB; d->color_range = AVCOL_RANGE_JPEG;
+    // Solo se cambian los colores si vienen de HDR; los demás se dejan como están.
+    bool hdr = c->color_trc == AVCOL_TRC_SMPTE2084 || c->color_trc == AVCOL_TRC_ARIB_STD_B67;
+    d->color_trc = hdr ? AVCOL_TRC_BT709 : c->color_trc;
+    d->color_primaries = hdr ? AVCOL_PRI_BT709 : c->color_primaries;
+    bool bien = sws_scale_frame(v->sws, d, c) >= 0;
+    av_frame_free(&d);
+    return bien;
+#else
     v->sws = sws_getCachedContext(v->sws, c->width, c->height, c->format, an, al, AV_PIX_FMT_BGRA, SWS_BICUBIC, NULL, NULL, NULL);
     if (!v->sws) return false;
-    // Sin decirlo, los vídeos en alta definición salen con los colores de la televisión antigua.
     int e = c->colorspace == AVCOL_SPC_BT709 ? SWS_CS_ITU709 : c->colorspace == AVCOL_SPC_BT2020_NCL ? SWS_CS_BT2020
         : c->colorspace == AVCOL_SPC_UNSPECIFIED && c->height >= 720 ? SWS_CS_ITU709 : SWS_CS_ITU601;
     sws_setColorspaceDetails(v->sws, sws_getCoefficients(e), c->color_range == AVCOL_RANGE_JPEG, sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
-    uint8_t *d[4] = { (uint8_t *)(px + (int64_t)y * lan + x) };
-    int paso[4] = { lan * 4 };
-    return sws_scale(v->sws, (const uint8_t *const *)c->data, c->linesize, 0, c->height, d, paso) > 0;
+    uint8_t *d[4] = { (uint8_t *)px };
+    int pasos[4] = { paso * 4 };
+    return sws_scale(v->sws, (const uint8_t *const *)c->data, c->linesize, 0, c->height, d, pasos) > 0;
+#endif
+}
+
+// Pinta el cuadro que se está viendo en la caja (x, y, an, al) de un lienzo de `lan` por `lal` píxeles.
+bool pacto_video_pinta(PactoVideo *v, uint32_t *px, uint64_t n, int32_t lan, int32_t lal, int32_t x, int32_t y, int32_t an, int32_t al) {
+    if (!v->visto || an < 2 || al < 2 || x < 0 || y < 0 || lan <= 0 || lal <= 0 || an > lan - x || al > lal - y || n < (uint64_t)lan * (uint64_t)lal) return false;
+    uint32_t *sale = px + (int64_t)y * lan + x;
+    if (!v->giro) return convierte(v, v->visto, sale, lan, an, al);
+    // Girado: primero de pie en un papel aparte, y luego se copia dándole la vuelta.
+    int pan = v->giro & 1 ? al : an, pal = v->giro & 1 ? an : al;
+    int64_t hace = (int64_t)pan * pal;
+    if (hace > v->papel_n) {
+        av_free(v->papel);
+        v->papel = av_malloc((size_t)hace * 4);
+        v->papel_n = v->papel ? hace : 0;
+        if (!v->papel) return false;
+    }
+    if (!convierte(v, v->visto, v->papel, pan, pan, pal)) return false;
+    for (int f = 0; f < al; f++) {
+        uint32_t *l = sale + (int64_t)f * lan;
+        for (int k = 0; k < an; k++) {
+            int ox = v->giro == 1 ? f : v->giro == 2 ? an - 1 - k : al - 1 - f;
+            int oy = v->giro == 1 ? an - 1 - k : v->giro == 2 ? al - 1 - f : k;
+            l[k] = v->papel[(int64_t)oy * pan + ox];
+        }
+    }
+    return true;
 }
 
 // Pinta los subtítulos del segundo t sobre esa misma caja. `tamano` agranda la letra; 1 es lo normal.
