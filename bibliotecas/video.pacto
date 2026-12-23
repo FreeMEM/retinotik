@@ -1,0 +1,180 @@
+module bibliotecas.video level 1
+
+// Vídeo para Pacto: FFmpeg abre el fichero y descifra sus cuadros y su sonido, y libass dibuja los subtítulos.
+//
+// El programa pide trabajo con `anda`, mira a qué segundo va cada cuadro y decide cuándo enseñarlo. Un vídeo no abre la
+// red ni otros ficheros, aunque los nombre dentro.
+
+extern "C" lib "ffmpeg" {
+    type VideoC drop pacto_video_cierra;
+    fn pacto_video_abre(ruta: ref Text) -> Option[VideoC] effects { alloc, fs.read };
+    fn pacto_video_datos(v: ref VideoC, dura: mut Array[F64, 1], d: mut Array[I32, 5]);
+    fn pacto_video_pista(v: ref VideoC, i: I32, puesta: mut Array[I32, 1]) -> I32;
+    fn pacto_video_texto(v: ref VideoC, i: I32, que: I32) -> CPtr[U8];
+    fn pacto_video_capitulo(v: ref VideoC, i: I32) -> F64;
+    fn pacto_video_elige(v: ref VideoC, clase: I32, i: I32) -> Bool effects { alloc };
+    fn pacto_video_anda(v: ref VideoC) -> I32 effects { alloc, fs.read };
+    fn pacto_video_en_cola(v: ref VideoC) -> I32;
+    fn pacto_video_cuando(v: ref VideoC, i: I32) -> F64;
+    fn pacto_video_pasa(v: ref VideoC) -> Bool;
+    fn pacto_video_sonido(v: ref VideoC, m: mut List[I16], n: U64, t: mut Array[F64, 1]) -> I32;
+    fn pacto_video_salta(v: ref VideoC, t: F64) -> Bool effects { alloc, fs.read };
+    fn pacto_video_fuera(v: ref VideoC, ruta: ref Text) -> Bool effects { alloc, fs.read };
+    fn pacto_video_pinta(v: ref VideoC, px: mut List[U32], n: U64, lan: I32, lal: I32, x: I32, y: I32, an: I32, al: I32) -> Bool effects { alloc };
+    fn pacto_video_subtitula(v: ref VideoC, px: mut List[U32], n: U64, lan: I32, lal: I32, x: I32, y: I32, an: I32, al: I32, t: F64, tamano: F64) effects { alloc };
+}
+
+/// Un vídeo abierto. Se cierra solo.
+pub type Video {
+    v: VideoC,
+    /// Lo que dura en segundos, o 0 si no se sabe.
+    dura: F64,
+    /// Como se ve, con la forma de sus píxeles. Cero si solo hay sonido.
+    ancho: I32,
+    alto: I32,
+    /// Cuadros por mil segundos; 0 si no se sabe.
+    por_mil: I32,
+    pistas: I32,
+    capitulos: I32,
+}
+
+pub enum Clase { Imagen, Sonido, Subtitulos, Otra }
+
+/// Una pista del fichero.
+pub type Pista {
+    cual: I32,
+    clase: Clase,
+    idioma: Text,
+    titulo: Text,
+    formato: Text,
+    /// Es la que está puesta.
+    puesta: Bool,
+}
+
+pub type Capitulo {
+    empieza: F64,
+    titulo: Text,
+}
+
+/// Lo que ha pasado al pedir trabajo.
+pub enum Marcha { Lleno, Avanza, Acabado }
+
+fn abre_ruta(ruta: ref Text) -> Option[VideoC] effects { extern, alloc, fs.read } {
+    match ruta.con_cero() {
+        None => None,
+        Some(z) => unsafe "z acaba en cero" { pacto_video_abre(ref z) },
+    }
+}
+
+/// Abre un vídeo, o un fichero de sonido, de la carpeta de la llave.
+pub fn abrir(leer: ref Key[FsRead], nombre: ref Text) -> Result[Video, Text] effects { extern, alloc, fs.read } {
+    match unsafe "la ruta solo se da a FFmpeg para abrir este fichero" { leer.ruta_c(nombre) } {
+        Err(e) => Err(e.to_text()),
+        Ok(ruta) => match abre_ruta(ref ruta) {
+            None => Err("no es un vídeo que se pueda abrir"),
+            Some(v) => {
+                let mut s: Array[F64, 1] = [0.0];
+                let mut d: Array[I32, 5] = Array.fill(0);
+                unsafe "escribe un número y cinco, y hay sitio" { pacto_video_datos(ref v, mut s, mut d) };
+                Ok(Video { v: v, dura: s[0], ancho: d[0], alto: d[1], por_mil: d[2], pistas: d[3], capitulos: d[4] })
+            },
+        },
+    }
+}
+
+fn texto(v: ref Video, i: I32, que: I32) -> Text effects { extern, alloc } {
+    let t = unsafe "la cadena vale hasta la siguiente llamada, y se copia" { Text.de_c(pacto_video_texto(ref v.v, i, que)) };
+    t.unwrap_or("")
+}
+
+/// El título que lleva apuntado el fichero, o "".
+pub fn titulo(v: ref Video) -> Text effects { extern, alloc } { texto(ref v, 0, 3) }
+
+/// Las pistas de imagen, sonido y subtítulos.
+pub fn pistas(v: ref Video) -> List[Pista] effects { extern, alloc } {
+    let mut l: List[Pista] = [];
+    for i in 0..v.pistas {
+        let mut puesta: Array[I32, 1] = [0];
+        let c = unsafe "escribe un número y hay sitio" { pacto_video_pista(ref v.v, i, mut puesta) };
+        if c > 0 {
+            let clase = if c == 1 { Clase.Imagen } else { if c == 2 { Clase.Sonido } else { Clase.Subtitulos } };
+            l.push(Pista { cual: i, clase: clase, idioma: texto(ref v, i, 0), titulo: texto(ref v, i, 1), formato: texto(ref v, i, 2), puesta: puesta[0] != 0 });
+        }
+    }
+    l
+}
+
+/// Los capítulos, en orden.
+pub fn capitulos(v: ref Video) -> List[Capitulo] effects { extern, alloc } {
+    let mut l: List[Capitulo] = [];
+    for i in 0..v.capitulos {
+        let t = unsafe "la función comprueba el número" { pacto_video_capitulo(ref v.v, i) };
+        l.push(Capitulo { empieza: t, titulo: texto(ref v, i, 4) });
+    }
+    l
+}
+
+/// Cambia la pista de sonido; -1 lo quita. Después hay que saltar a donde se estaba.
+pub fn elige_sonido(v: ref Video, cual: I32) -> Bool effects { extern, alloc } {
+    unsafe "la función comprueba la pista" { pacto_video_elige(ref v.v, 2, cual) }
+}
+
+/// Cambia los subtítulos; -1 los quita. Los de texto aparecen según se lee el fichero.
+pub fn elige_subtitulos(v: ref Video, cual: I32) -> Bool effects { extern, alloc } {
+    unsafe "la función comprueba la pista" { pacto_video_elige(ref v.v, 3, cual) }
+}
+
+/// Pone los subtítulos de otro fichero de la carpeta.
+pub fn subtitulos_de(v: ref Video, leer: ref Key[FsRead], nombre: ref Text) -> Bool effects { extern, alloc, fs.read } {
+    match unsafe "la ruta solo se da a FFmpeg para abrir este fichero" { leer.ruta_c(nombre) } {
+        Err(_) => false,
+        Ok(ruta) => match ruta.con_cero() {
+            None => false,
+            Some(z) => unsafe "z acaba en cero" { pacto_video_fuera(ref v.v, ref z) },
+        },
+    }
+}
+
+/// Lee y descifra un poco más.
+pub fn anda(v: ref Video) -> Marcha effects { extern, alloc, fs.read } {
+    let r = unsafe "el vídeo está abierto" { pacto_video_anda(ref v.v) };
+    if r == 0 { return Marcha.Lleno; }
+    if r == 1 { Marcha.Avanza } else { Marcha.Acabado }
+}
+
+/// Cuántos cuadros hay ya listos.
+pub fn en_cola(v: ref Video) -> I32 effects { extern } { unsafe "el vídeo está abierto" { pacto_video_en_cola(ref v.v) } }
+
+/// El segundo del cuadro `i` de la cola; con -1, el del que se está viendo.
+pub fn cuando(v: ref Video, i: I32) -> Option[F64] effects { extern } {
+    let t = unsafe "la función comprueba el número" { pacto_video_cuando(ref v.v, i) };
+    // Lo que no es un número no es igual a sí mismo.
+    if t == t { Some(t) } else { None }
+}
+
+/// Pasa al siguiente cuadro de la cola; da false si no hay.
+pub fn pasa(v: ref Video) -> Bool effects { extern } { unsafe "el vídeo está abierto" { pacto_video_pasa(ref v.v) } }
+
+/// Saca el sonido que haya, a 48000 Hz y estéreo, en `m`: como mucho la mitad de su largo. Da cuántos instantes, y en `t`
+/// el segundo del primero.
+pub fn sonido(v: ref Video, m: mut List[I16], t: mut F64) -> U64 effects { extern } {
+    let mut s: Array[F64, 1] = [0.0];
+    let n = m.len() / 2;
+    let k = unsafe "caben n instantes de dos muestras" { pacto_video_sonido(ref v.v, mut m, n, mut s) };
+    if k > 0 { t = s[0]; k } else { 0 }
+}
+
+/// Salta a ese segundo exacto: lo que haya antes no sale.
+pub fn salta(v: ref Video, t: F64) -> Bool effects { extern, alloc, fs.read } { unsafe "el vídeo está abierto" { pacto_video_salta(ref v.v, t) } }
+
+/// Pinta el cuadro que toca en la caja (x, y, an, al) de un lienzo de `lan` por `lal`.
+pub fn pinta(v: ref Video, px: mut List[U32], lan: I32, lal: I32, x: I32, y: I32, an: I32, al: I32) -> Bool effects { extern, alloc } {
+    let n = px.len();
+    unsafe "la función comprueba que la caja cabe en esos píxeles" { pacto_video_pinta(ref v.v, mut px, n, lan, lal, x, y, an, al) }
+}
+
+/// Pinta los subtítulos del segundo `t` en esa caja. `tamano` agranda la letra; 1.0 es lo normal.
+pub fn subtitula(v: ref Video, px: mut List[U32], lan: I32, lal: I32, x: I32, y: I32, an: I32, al: I32, t: F64, tamano: F64) effects { extern, alloc } {
+    let n = px.len();
+    unsafe "la función comprueba que la caja cabe en esos píxeles" { pacto_video_subtitula(ref v.v, mut px, n, lan, lal, x, y, an, al, t, tamano) }
+}

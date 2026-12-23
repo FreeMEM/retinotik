@@ -1,0 +1,53 @@
+module medios.pruebas.video level 1
+
+use bibliotecas.sdl
+use bibliotecas.video
+use medios.video.cine
+use medios.ventana.lienzo
+
+// Prueba un vídeo sin ventana: pide el fichero, a qué segundo saltar, la velocidad y cuántos segundos verlo. Escribe cómo
+// ha ido y guarda en cuadro.bmp lo último que se vio.
+
+fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { extern, console.print, console.read, alloc, clock.read, fs.read, fs.write } {
+    let nombre = c.read_line().unwrap_or("");
+    let salto = c.read_line().unwrap_or("0").parse_int().unwrap_or(0);
+    let por_cien = c.read_line().unwrap_or("100").parse_int().unwrap_or(100);
+    let segundos: U64 = c.read_line().unwrap_or("3").parse_int().unwrap_or(3);
+    let s = sdl.abrir_sonido(48000, 2)?;
+    let v = video.abrir(ref leer, ref nombre)?;
+    c.print(v.ancho.to_text() + "×" + v.alto.to_text() + ", " + v.dura.to_text() + " s, " + v.por_mil.to_text() + " cuadros por mil segundos");
+    for p in video.pistas(ref v) { c.print("pista " + p.cual.to_text() + " " + p.idioma + " " + p.titulo + " " + p.formato + (if p.puesta { " (puesta)" } else { "" })); }
+    for k in video.capitulos(ref v) { c.print("capítulo " + k.empieza.to_text() + " " + k.titulo); }
+    let mut p = cine.nuevo(v);
+    cine.marcha(mut p, ref s, true);
+    if por_cien != 100 { cine.pon_velocidad(mut p, ref s, por_cien.to_f64() / 100.0); }
+    if salto > 0 { cine.salta(mut p, ref s, salto.to_f64()); }
+    let mut l = lienzo.nuevo(1280, 720);
+    let t0 = sdl.ahora();
+    let mut primero: U64 = 0;
+    let mut cuadros: U64 = 0;
+    let mut peor = 0.0;
+    let mut pintar: U64 = 0;
+    while sdl.ahora() - t0 < segundos * 1000 and not cine.acabado(ref p, ref s) {
+        cine.alimenta(mut p, ref s, 12);
+        if cine.late(mut p, ref s) {
+            if cuadros == 0 { primero = sdl.ahora() - t0; }
+            cuadros += 1;
+            let a = sdl.ahora();
+            let _p = video.pinta(ref p.v, mut l.px, 1280, 720, 0, 0, 1280, 720);
+            video.subtitula(ref p.v, mut l.px, 1280, 720, 0, 0, 1280, 720, p.t, 1.0);
+            pintar += sdl.ahora() - a;
+            match video.cuando(ref p.v, -1) {
+                Some(t) => { let d = (p.t - t).abs(); if cuadros > 3 and d > peor { peor = d; } },
+                None => {},
+            }
+        }
+        sdl.esperar(2);
+    }
+    c.print("primer cuadro a los " + primero.to_text() + " ms; " + cuadros.to_text() + " cuadros; va por " + p.t.to_text() + "; peor desfase " + peor.to_text());
+    if cuadros > 0 { c.print("ms por cuadro al pintar " + (pintar.to_f64() / cuadros.to_f64()).to_text()); }
+    match escribir.write_bytes("cuadro.bmp", lienzo.foto(ref l)) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(e.to_text()),
+    }
+}

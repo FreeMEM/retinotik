@@ -174,3 +174,16 @@ pub fn foto(l: ref Lienzo) -> List[U8] effects { alloc } {
     for p in l.px { for k in 0..4 { b.push((p >> (k * 8)) & 255); } }
     b
 }
+
+/// Oscurece una caja, cada vez más hacia abajo, hasta `cuanto` (de 0 a 255).
+pub fn sombra(l: mut Lienzo, x: I32, y: I32, an: I32, al: I32, cuanto: U32) {
+    for j in 0..al {
+        let k: U32 = j;
+        let total: U32 = al;
+        let tapa = k * cuanto / total;
+        if y + j >= l.y0 and y + j < l.y1 {
+            let fila: U64 = (y + j) * l.an;
+            for i in mayor(x, l.x0)..menor(x + an, l.x1) { let q = fila + i; l.px[q] = mezcla(l.px[q], 4278190080, tapa); }
+        }
+    }
+}

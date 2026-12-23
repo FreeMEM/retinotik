@@ -1,0 +1,67 @@
+module medios.pruebas.sala level 1
+
+use bibliotecas.sdl
+use bibliotecas.sdl.{Evento, Tecla}
+use medios.ventana.lienzo
+use medios.ventana.estilo
+use medios.ventana.sala
+
+// Maneja el reproductor de vídeo sin persona delante. Cada línea que se teclea es una orden: "foto nombre", "espera ms",
+// "raton x y", "clic x y", "doble x y", "intro", "escape" o "tecla x"; al acabar dice cuántos cuadros pintó y lo que
+// tardaron. Con SDL_VIDEODRIVER=dummy y SDL_AUDIODRIVER=dummy ni se ve ni se oye.
+
+fn numero(l: ref List[Text], i: U64) -> I32 { if i < l.len() { l[i].parse_int().unwrap_or(0) } else { 0 } }
+
+fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { extern, console.print, console.read, alloc, clock.read, fs.read, fs.write } {
+    let db = sala.abre_vistos(ref leer, ref escribir)?;
+    let v = sdl.abrir_ventana(ref "Prueba", 1280, 720)?;
+    let s = sdl.abrir_sonido(48000, 2)?;
+    let mut t = estilo.abre_letras()?;
+    let mut a = sala.nueva(ref leer, ref db);
+    let mut l = lienzo.nuevo(1280, 720);
+    let mut pintados: U64 = 0;
+    let mut gastado: U64 = 0;
+    let mut peor: U64 = 0;
+    let mut sigue = true;
+    while sigue {
+        let linea = c.read_line().unwrap_or("fin");
+        let p = linea.split(" ");
+        let mut e: List[Evento] = [];
+        let mut ms: U64 = 30;
+        if p[0] == "fin" { sigue = false; }
+        if p[0] == "espera" { ms = numero(ref p, 1); }
+        if p[0] == "raton" { e.push(Evento.Raton(numero(ref p, 1), numero(ref p, 2))); }
+        if p[0] == "clic" { e.push(Evento.Boton(numero(ref p, 1), numero(ref p, 2), 1, true, 1)); e.push(Evento.Boton(numero(ref p, 1), numero(ref p, 2), 1, false, 1)); }
+        if p[0] == "doble" { e.push(Evento.Boton(numero(ref p, 1), numero(ref p, 2), 1, true, 2)); }
+        if p[0] == "intro" { e.push(Evento.Pulsa(Tecla.Intro, false, false)); }
+        if p[0] == "escape" { e.push(Evento.Pulsa(Tecla.Escape, false, false)); }
+        if p[0] == "tecla" { e.push(Evento.Pulsa(Tecla.Letra(p[1].copy()), false, false)); }
+        while e.len() > 0 {
+            // `pop` los da del último al primero: se le da la vuelta a la lista.
+            let mut queda: List[Evento] = [];
+            while e.len() > 1 { match e.pop() { Some(x) => { queda.push(x); }, None => {}, } }
+            match e.pop() { Some(x) => { sala.atiende(mut a, x, mut t, ref leer, ref escribir, ref s, ref db, ref v, 1280, 720); }, None => {}, }
+            while queda.len() > 0 { match queda.pop() { Some(x) => { e.push(x); }, None => {}, } }
+        }
+        let t0 = sdl.ahora();
+        while sdl.ahora() - t0 < ms {
+            let t1 = sdl.ahora();
+            if sala.late(mut a, ref leer, ref s, ref db, ref v, 1280, 720) {
+                sala.pinta(mut l, mut t, mut a);
+                let _e = sdl.ensenar(ref v, ref l.px, l.an, l.al);
+                pintados += 1;
+            }
+            let g = sdl.ahora() - t1;
+            gastado += g;
+            if g > peor { peor = g; }
+            sdl.esperar(2);
+        }
+        if p[0] == "foto" {
+            match escribir.write_bytes(p[1] + ".bmp", lienzo.foto(ref l)) { Ok(_) => {}, Err(x) => { return Err(x.to_text()); }, }
+            for k in a.cine { c.print(p[1] + ": va por " + k.t.to_text() + ", velocidad " + k.velocidad.to_text()); }
+        }
+    }
+    sala.recuerda(mut a, ref db);
+    if pintados > 0 { c.print("pintados " + pintados.to_text() + ", ms de media " + (gastado.to_f64() / pintados.to_f64()).to_text() + ", el peor " + peor.to_text()); }
+    Ok(())
+}

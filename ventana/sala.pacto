@@ -1,0 +1,721 @@
+module medios.ventana.sala level 1
+
+use bibliotecas.sdl
+use bibliotecas.sdl.{Evento, Tecla, Sonido, Ventana}
+use bibliotecas.video
+use bibliotecas.video.{Pista, Clase, Capitulo, Video}
+use bibliotecas.sqlite.{Db, Fallo}
+use medios.ventana.lienzo
+use medios.ventana.lienzo.{Lienzo}
+use medios.ventana.estilo
+use medios.ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, blanco, mayor, menor, cerca, reloj}
+use medios.video.cine
+use medios.video.cine.{Cine}
+use medios.video.vistos
+use medios.video.vistos.{Ficha}
+
+// La ventana del reproductor de vídeo: la lista de la carpeta y, encima de la imagen, los mandos, que se quitan solos.
+
+/// Todo lo que sabe el reproductor de vídeo.
+pub type Sala {
+    ficheros: List[Text],
+    fichas: List[Ficha],
+    busca: Text,
+    elegida: U64,
+    primera: U64,
+    /// Se ve la lista; sin vídeo, siempre.
+    con_lista: Bool,
+    cine: List[Cine],
+    ruta: Text,
+    pistas: List[Pista],
+    capitulos: List[Capitulo],
+    subtitulos: List[Text],
+    /// -1 sin subtítulos; hasta el número de pistas, una de ellas; después, los ficheros aparte.
+    subtitulo: I64,
+    volumen: F32,
+    mudo: Bool,
+    completa: Bool,
+    raton_x: I32,
+    raton_y: I32,
+    /// Hasta cuándo se ven los mandos y el aviso, en milisegundos.
+    mandos: U64,
+    aviso: Text,
+    aviso_hasta: U64,
+    arrastra: U32,
+    letra: F64,
+    apuntado: U64,
+    /// El vídeo pequeño que enseña a qué sitio se va a saltar: otro descifrador del mismo fichero.
+    mini: List[Video],
+    mini_t: F64,
+    mini_llega: Bool,
+    sucia: Bool,
+    acaba: Bool,
+}
+
+fn alto_fila() -> I32 { 30 }
+fn ancho_lista() -> I32 { 420 }
+
+fn di(a: mut Sala, t: Text) effects { extern, clock.read } {
+    a.aviso = t;
+    a.aviso_hasta = sdl.ahora() + 1800;
+    a.sucia = true;
+}
+
+fn despierta(a: mut Sala) effects { extern, clock.read } { a.mandos = sdl.ahora() + 2500; a.sucia = true; }
+
+fn que_falla(f: ref Fallo) -> Text effects { alloc } {
+    match f {
+        Fallo.Sql(_, m) => m.copy(),
+        Fallo.Fichero(e) => e.to_text(),
+        _ => "la base de datos no se deja abrir",
+    }
+}
+
+fn refresca(a: mut Sala, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
+    match vistos.lista(ref db, ref a.ficheros, ref a.busca) {
+        Ok(l) => { a.fichas = l; },
+        Err(e) => { a.aviso = que_falla(ref e); },
+    }
+    if a.elegida >= a.fichas.len() { a.elegida = 0; a.primera = 0; }
+    a.sucia = true;
+}
+
+/// Abre la base de datos de la carpeta.
+pub fn abre_vistos(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[Db, Text] effects { extern, alloc, fs.read, fs.write } {
+    match vistos.abrir(ref leer, ref escribir) {
+        Ok(d) => Ok(d),
+        Err(e) => Err(que_falla(ref e)),
+    }
+}
+
+/// El reproductor recién abierto, con la lista de la carpeta.
+pub fn nueva(leer: ref Key[FsRead], db: ref Db) -> Sala effects { extern, alloc, fs.read, fs.write } {
+    let mut a = Sala {
+        ficheros: [], fichas: [], busca: "", elegida: 0, primera: 0, con_lista: true, cine: [], ruta: "", pistas: [], capitulos: [], subtitulos: [],
+        subtitulo: -1, volumen: 0.85, mudo: false, completa: false, raton_x: 0, raton_y: 0, mandos: 0, aviso: "", aviso_hasta: 0, arrastra: 0, letra: 1.0,
+        apuntado: 0, mini: [], mini_t: -1.0, mini_llega: false, sucia: true, acaba: false,
+    };
+    match vistos.ficheros(ref leer, ref db) {
+        Ok(l) => { a.ficheros = l; },
+        Err(e) => { a.aviso = que_falla(ref e); },
+    }
+    refresca(mut a, ref db);
+    a
+}
+
+/// Apunta por dónde va lo que se está viendo.
+pub fn recuerda(a: mut Sala, db: ref Db) effects { extern, alloc, fs.read, fs.write } {
+    if a.cine.len() == 0 { return (); }
+    let mut t: U64 = a.cine[0].t.to_i64();
+    let dura: U64 = a.cine[0].v.dura.to_i64();
+    // Lo que se deja en los títulos de crédito está visto.
+    if dura > 60 and t * 100 > dura * 96 { t = 0; }
+    let _a = vistos.apunta(ref db, ref a.ruta, t, dura);
+}
+
+/// Abre un vídeo de la carpeta y sigue por donde se quedó.
+pub fn abre(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref Ventana, ruta: ref Text) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    recuerda(mut a, ref db);
+    a.cine = [];
+    a.mini = [];
+    a.mini_t = -1.0;
+    let _c = sdl.vaciar(ref s);
+    match video.abrir(ref leer, ref ruta) {
+        Err(m) => { a.con_lista = true; di(mut a, ruta + ": " + m); },
+        Ok(x) => {
+            a.pistas = video.pistas(ref x);
+            a.capitulos = video.capitulos(ref x);
+            a.subtitulos = vistos.subtitulos_de(ref a.ficheros, ref ruta);
+            a.subtitulo = -1;
+            for i in 0..a.pistas.len() { match a.pistas[i].clase { Clase.Subtitulos => { if a.pistas[i].puesta { a.subtitulo = i; } }, _ => {}, } }
+            // Un fichero aparte con el mismo nombre se pone solo.
+            if a.subtitulo < 0 and a.subtitulos.len() > 0 and video.subtitulos_de(ref x, ref leer, ref a.subtitulos[0]) { a.subtitulo = a.pistas.len(); }
+            let mut titulo = video.titulo(ref x);
+            let mut desde: U64 = 0;
+            for f in a.fichas { if f.ruta == ruta { desde = f.segundo; if titulo == "" { titulo = f.nombre.copy(); } } }
+            sdl.titulo(ref v, ref titulo);
+            let mut c = cine.nuevo(x);
+            cine.marcha(mut c, ref s, true);
+            if desde > 5 { cine.salta(mut c, ref s, desde.to_f64()); }
+            a.cine.push(c);
+            a.ruta = ruta.copy();
+            a.con_lista = false;
+            di(mut a, if desde > 5 { titulo + " · sigue en " + reloj(desde) } else { titulo.copy() });
+            despierta(mut a);
+        },
+    }
+}
+
+fn abre_elegida(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref Ventana) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    if a.elegida < a.fichas.len() {
+        let r = a.fichas[a.elegida].ruta.copy();
+        abre(mut a, ref leer, ref s, ref db, ref v, ref r);
+    }
+}
+
+/// Pasa al vídeo de al lado en la lista. Da false si no hay.
+fn otro(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref Ventana, adelante: Bool) -> Bool effects { extern, alloc, clock.read, fs.read, fs.write } {
+    let mut cual = a.fichas.len();
+    for i in 0..a.fichas.len() { if a.fichas[i].ruta == a.ruta { cual = i; } }
+    if adelante { cual += 1; } else { if cual == 0 { return false; } cual -= 1; }
+    if cual >= a.fichas.len() { return false; }
+    a.elegida = cual;
+    abre_elegida(mut a, ref leer, ref s, ref db, ref v);
+    true
+}
+
+fn salta(a: mut Sala, s: ref Sonido, t: F64) effects { extern, alloc, clock.read, fs.read } {
+    if a.cine.len() == 0 { return (); }
+    cine.salta(mut a.cine[0], ref s, t);
+    despierta(mut a);
+}
+
+fn mueve(a: mut Sala, s: ref Sonido, cuanto: F64) effects { extern, alloc, clock.read, fs.read } {
+    if a.cine.len() == 0 { return (); }
+    let t = a.cine[0].t + cuanto;
+    salta(mut a, ref s, t);
+}
+
+fn marcha(a: mut Sala, s: ref Sonido) effects { extern, clock.read } {
+    if a.cine.len() == 0 { return (); }
+    let si = not a.cine[0].en_marcha;
+    cine.marcha(mut a.cine[0], ref s, si);
+    despierta(mut a);
+}
+
+fn nombre_pista(p: ref Pista) -> Text effects { alloc } {
+    let mut t = if p.titulo != "" { p.titulo.copy() } else { idioma(ref p.idioma) };
+    if t == "" { t = "pista " + p.cual.to_text(); }
+    t + " (" + p.formato + ")"
+}
+
+fn idioma(c: ref Text) -> Text effects { alloc } {
+    let codigos = ["spa", "es", "eng", "en", "fre", "fra", "ger", "deu", "ita", "por", "cat", "glg", "eus", "baq", "jpn", "rus", "chi", "zho", "kor"];
+    let nombres = [
+        "español", "español", "inglés", "inglés", "francés", "francés", "alemán", "alemán", "italiano", "portugués", "catalán", "gallego", "euskera", "euskera",
+        "japonés", "ruso", "chino", "chino", "coreano",
+    ];
+    for i in 0..codigos.len() { if codigos[i] == c { return nombres[i].copy(); } }
+    if c == "und" { "" } else { c.copy() }
+}
+
+/// La siguiente pista de sonido.
+fn otro_sonido(a: mut Sala, s: ref Sonido) effects { extern, alloc, clock.read, fs.read } {
+    if a.cine.len() == 0 { return (); }
+    let mut hay: List[U64] = [];
+    let mut va: U64 = 0;
+    for i in 0..a.pistas.len() { match a.pistas[i].clase { Clase.Sonido => { if a.pistas[i].puesta { va = hay.len(); } hay.push(i); }, _ => {}, } }
+    if hay.len() == 0 { di(mut a, "No tiene sonido"); return (); }
+    if hay.len() > 1 {
+        let k = hay[(va + 1) % hay.len()];
+        cine.elige_sonido(mut a.cine[0], ref s, a.pistas[k].cual);
+        a.pistas = video.pistas(ref a.cine[0].v);
+        let t = "Sonido: " + nombre_pista(ref a.pistas[k]);
+        di(mut a, t);
+    } else {
+        let t = "Sonido: " + nombre_pista(ref a.pistas[hay[0]]) + ", no hay más";
+        di(mut a, t);
+    }
+}
+
+/// Los subtítulos siguientes: las pistas, los ficheros aparte y ninguno.
+fn otros_subtitulos(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido) effects { extern, alloc, clock.read, fs.read } {
+    if a.cine.len() == 0 { return (); }
+    let np: I64 = a.pistas.len();
+    let total: I64 = a.pistas.len() + a.subtitulos.len();
+    let mut k = a.subtitulo + 1;
+    let mut sigue = k < np;
+    while sigue {
+        sigue = false;
+        match a.pistas[k].clase { Clase.Subtitulos => {}, _ => { k += 1; sigue = k < np; }, }
+    }
+    if k >= total {
+        a.subtitulo = -1;
+        let _e = video.elige_subtitulos(ref a.cine[0].v, -1);
+        di(mut a, if total > 0 { "Sin subtítulos" } else { "No tiene subtítulos" });
+        return ();
+    }
+    a.subtitulo = k;
+    if k < np {
+        let _e = video.elige_subtitulos(ref a.cine[0].v, a.pistas[k].cual);
+        // Los del rato que ya se ha leído hay que volver a leerlos.
+        let t = a.cine[0].t;
+        cine.salta(mut a.cine[0], ref s, t);
+        let n = "Subtítulos: " + nombre_pista(ref a.pistas[k]);
+        di(mut a, n);
+    } else {
+        let f = a.subtitulos[k - np].copy();
+        let bien = video.subtitulos_de(ref a.cine[0].v, ref leer, ref f);
+        di(mut a, if bien { "Subtítulos: " + f } else { "No sé leer " + f });
+    }
+}
+
+fn pon_velocidad(a: mut Sala, s: ref Sonido, por: F64) effects { extern, alloc, clock.read, fs.read } {
+    if a.cine.len() == 0 { return (); }
+    let v = if por == 0.0 { 1.0 } else { a.cine[0].velocidad * por };
+    cine.pon_velocidad(mut a.cine[0], ref s, if (v - 1.0).abs() < 0.02 { 1.0 } else { v });
+    let cien: U64 = (a.cine[0].velocidad * 100.0 + 0.5).to_i64();
+    di(mut a, "Velocidad: " + cien.to_text() + " %");
+}
+
+fn pon_volumen(a: mut Sala, s: ref Sonido, v: F32) effects { extern, alloc, clock.read } {
+    a.volumen = if v < 0.0 { 0.0 } else { if v > 1.0 { 1.0 } else { v } };
+    a.mudo = false;
+    let _v = sdl.volumen(ref s, a.volumen * a.volumen);
+    let cien: U64 = (a.volumen * 100.0 + 0.5).to_i64();
+    di(mut a, "Volumen: " + cien.to_text());
+}
+
+fn calla(a: mut Sala, s: ref Sonido) effects { extern, clock.read } {
+    a.mudo = not a.mudo;
+    let _v = sdl.volumen(ref s, if a.mudo { 0.0 } else { a.volumen * a.volumen });
+    di(mut a, if a.mudo { "Sin sonido" } else { "Con sonido" });
+}
+
+fn capitulo(a: mut Sala, s: ref Sonido, adelante: Bool) effects { extern, alloc, clock.read, fs.read } {
+    if a.cine.len() == 0 or a.capitulos.len() == 0 { return (); }
+    let t = a.cine[0].t;
+    let mut va: I64 = -1;
+    for i in 0..a.capitulos.len() { if a.capitulos[i].empieza <= t + 0.05 { va = i; } }
+    let n: I64 = a.capitulos.len();
+    let mut k = if adelante { va + 1 } else { if va >= 0 and t - a.capitulos[va].empieza > 3.0 { va } else { va - 1 } };
+    if k >= n { return (); }
+    if k < 0 { k = 0; }
+    let donde = a.capitulos[k].empieza;
+    salta(mut a, ref s, donde);
+    let nombre = if a.capitulos[k].titulo != "" { a.capitulos[k].titulo.copy() } else { "Capítulo " + (k + 1).to_text() };
+    di(mut a, nombre);
+}
+
+fn completa(a: mut Sala, v: ref Ventana) effects { extern } {
+    a.completa = not a.completa;
+    let _c = sdl.pantalla_completa(ref v, a.completa);
+    a.sucia = true;
+}
+
+/// Guarda lo que se ve, con sus subtítulos, al tamaño del vídeo.
+fn captura(a: mut Sala, escribir: ref Key[FsWrite]) effects { extern, alloc, clock.read, fs.write } {
+    if a.cine.len() == 0 or a.cine[0].v.ancho < 2 { return (); }
+    let an = a.cine[0].v.ancho;
+    let al = a.cine[0].v.alto;
+    let mut l = lienzo.nuevo(an, al);
+    let _p = video.pinta(ref a.cine[0].v, mut l.px, an, al, 0, 0, an, al);
+    video.subtitula(ref a.cine[0].v, mut l.px, an, al, 0, 0, an, al, a.cine[0].t, a.letra);
+    let seg: U64 = a.cine[0].t.to_i64();
+    let mut nombre = "";
+    for f in a.fichas { if f.ruta == a.ruta { nombre = f.nombre.copy(); } }
+    let fichero = nombre + " " + (seg / 60).to_text() + "m" + (seg % 60).to_text() + "s.bmp";
+    match escribir.write_bytes(fichero, lienzo.foto(ref l)) {
+        Ok(_) => { di(mut a, "Guardado en " + fichero); },
+        Err(e) => { di(mut a, "No se ha podido guardar: " + e.to_text()); },
+    }
+}
+
+// ---- Pintar
+
+fn barra_y(al: I32) -> I32 { al - 62 }
+
+/// El segundo que hay en la barra debajo de esa x.
+fn segundo_en(a: ref Sala, x: I32, an: I32) -> F64 {
+    let ancho = an - 48;
+    if a.cine.len() == 0 or ancho < 10 { return 0.0; }
+    let dentro = menor(ancho, mayor(0, x - 24));
+    a.cine[0].v.dura * dentro.to_f64() / ancho.to_f64()
+}
+
+fn sobre_barra(a: ref Sala, al: I32) -> Bool {
+    let y = barra_y(al);
+    not a.con_lista and a.cine.len() > 0 and a.cine[0].v.dura > 0.0 and a.raton_y > y - 12 and a.raton_y < y + 14
+}
+
+/// El hueco que ocupa el vídeo sin deformarse: x, y, ancho y alto.
+fn hueco(c: ref Cine, an: I32, al: I32) -> Array[I32, 4] {
+    let va: I64 = mayor(1, c.v.ancho);
+    let vl: I64 = mayor(1, c.v.alto);
+    let lan: I64 = an;
+    let lal: I64 = al;
+    let mut w = lan;
+    let mut h = lan * vl / va;
+    if h > lal { h = lal; w = lal * va / vl; }
+    if w < 2 { w = 2; }
+    if h < 2 { h = 2; }
+    let r: Array[I32, 4] = [(lan - w) / 2, (lal - h) / 2, w, h];
+    r
+}
+
+fn pinta_mandos(l: mut Lienzo, t: mut Letras, a: ref Sala) effects { extern, alloc } {
+    let an = l.an;
+    let al = l.al;
+    let c = a.cine[0].t;
+    let dura = a.cine[0].v.dura;
+    // Una sombra que sube, para que se lea sobre cualquier imagen.
+    lienzo.sombra(mut l, 0, al - 150, an, 150, 215);
+    let y = barra_y(al);
+    let ancho = an - 48;
+    lienzo.redonda(mut l, 24, y - 2, ancho, 5, 2, blanco(), 70);
+    if dura > 0.0 {
+        let hecho: I32 = (ancho.to_f64() * (if c < dura { c } else { dura }) / dura).to_i64();
+        lienzo.redonda(mut l, 24, y - 2, hecho, 5, 2, ambar(), 255);
+        for k in a.capitulos {
+            if k.empieza > 0.5 { let x: I32 = (ancho.to_f64() * k.empieza / dura).to_i64(); lienzo.caja(mut l, 24 + x, y - 3, 2, 7, fondo()); }
+        }
+        lienzo.redonda(mut l, 24 + hecho - 7, y - 7, 14, 14, 7, ambar(), 255);
+    }
+    let by = al - 30;
+    let raton_x = a.raton_x;
+    let raton_y = a.raton_y;
+    estilo.boton(mut l, raton_x, raton_y, 44, by, 18, realce());
+    if a.cine[0].en_marcha {
+        lienzo.redonda(mut l, 38, by - 7, 4, 14, 1, blanco(), 255);
+        lienzo.redonda(mut l, 46, by - 7, 4, 14, 1, blanco(), 255);
+    } else {
+        lienzo.flecha(mut l, 40, by - 8, 13, 16, blanco());
+    }
+    let mut tiempo = reloj(c.to_i64());
+    if dura > 0.0 { tiempo = tiempo + " / " + reloj(dura.to_i64()); }
+    let _a = lienzo.escribe(mut l, mut t.normal, 76, by + 5, 160, ref tiempo, claro());
+    let botones = nombres_botones(ref a);
+    let sitios = donde_botones(mut t, ref botones, an);
+    for i in 0..botones.len() {
+        let dentro = raton_y > by - 18 and raton_x >= sitios[i * 2] - 8 and raton_x < sitios[i * 2] + sitios[i * 2 + 1] + 8;
+        let _b = lienzo.escribe(mut l, mut t.normal, sitios[i * 2], by + 5, 200, ref botones[i], if dentro { ambar() } else { claro() });
+    }
+}
+
+fn nombres_botones(a: ref Sala) -> List[Text] effects { alloc } {
+    let cien: U64 = (a.cine[0].velocidad * 100.0 + 0.5).to_i64();
+    ["Lista", "Sonido", "Subtítulos", cien.to_text() + " %", "Captura", if a.mudo { "Mudo" } else { "Volumen " + ((a.volumen * 100.0 + 0.5).to_i64()).to_text() }, "Pantalla"]
+}
+
+/// La izquierda y el ancho de cada botón de texto, pegados a la derecha.
+fn donde_botones(t: mut Letras, botones: ref List[Text], an: I32) -> List[I32] effects { extern, alloc } {
+    let mut total: I32 = 0;
+    let mut anchos: List[I32] = [];
+    for b in botones { let m = lienzo.mide(mut t.normal, ref b); anchos.push(m); total += m + 22; }
+    let mut x = an - 24 - total + 22;
+    let mut l: List[I32] = [];
+    for m in anchos { l.push(x); l.push(m); x += m + 22; }
+    l
+}
+
+fn pinta_lista(l: mut Lienzo, t: mut Letras, a: ref Sala) effects { extern, alloc } {
+    let sola = a.cine.len() == 0;
+    let an = if sola { l.an } else { ancho_lista() };
+    let al = l.al;
+    if sola { lienzo.caja(mut l, 0, 0, an, al, fondo()); } else { lienzo.redonda(mut l, 0, 0, an, al, 0, panel(), 235); }
+    lienzo.redonda(mut l, 16, 16, an - 32, 36, 18, realce(), 255);
+    if a.busca == "" {
+        let _x = lienzo.escribe(mut l, mut t.normal, 34, 39, an - 70, ref "Escribe para buscar un vídeo", medio());
+    } else {
+        let x = lienzo.escribe(mut l, mut t.normal, 34, 39, an - 70, ref a.busca, blanco());
+        lienzo.caja(mut l, x + 1, 25, 2, 18, ambar());
+    }
+    if a.fichas.len() == 0 {
+        let que = if a.ficheros.len() == 0 { "No hay vídeos en esta carpeta" } else { "Ninguno se llama así" };
+        let _n = lienzo.escribe(mut l, mut t.grande, 34, 110, an - 60, ref que, medio());
+    }
+    let filas: U64 = mayor(0, (al - 64) / alto_fila() + 1);
+    for k in 0..filas {
+        let i = a.primera + k;
+        if i < a.fichas.len() {
+            let fila: I32 = k;
+            let y = 64 + fila * alto_fila();
+            if i == a.elegida { lienzo.redonda(mut l, 10, y, an - 20, alto_fila(), 6, realce(), 255); }
+            let color = if a.fichas[i].ruta == a.ruta and not sola { ambar() } else { claro() };
+            let fin = if sola { an - 260 } else { an - 110 };
+            let x = lienzo.escribe(mut l, mut t.normal, 22, y + 20, fin - 22, ref a.fichas[i].nombre, color);
+            if a.fichas[i].carpeta != "" and x + 60 < fin { let _c = lienzo.escribe(mut l, mut t.normal, x + 14, y + 20, fin - x - 14, ref a.fichas[i].carpeta, tenue()); }
+            if a.fichas[i].dura > 0 {
+                let r = reloj(a.fichas[i].dura);
+                let m = lienzo.mide(mut t.normal, ref r);
+                let _d = lienzo.escribe(mut l, mut t.normal, an - 26 - m, y + 20, 80, ref r, medio());
+                if a.fichas[i].segundo > 5 {
+                    let visto: I32 = a.fichas[i].segundo * 100 / a.fichas[i].dura;
+                    let bx = if sola { an - 210 } else { 22 };
+                    let by = if sola { y + 13 } else { y + 26 };
+                    lienzo.redonda(mut l, bx, by, 100, 3, 1, tenue(), 255);
+                    lienzo.redonda(mut l, bx, by, menor(100, visto), 3, 1, ambar(), 255);
+                }
+            }
+        }
+    }
+}
+
+/// Pinta la ventana entera.
+pub fn pinta(l: mut Lienzo, t: mut Letras, a: mut Sala) effects { extern, alloc, clock.read } {
+    a.sucia = false;
+    let an = l.an;
+    let al = l.al;
+    let ahora = sdl.ahora();
+    if a.cine.len() > 0 {
+        let h = hueco(ref a.cine[0], an, al);
+        lienzo.caja(mut l, 0, 0, an, h[1], 4278190080);
+        lienzo.caja(mut l, 0, h[1] + h[3], an, al - h[1] - h[3], 4278190080);
+        lienzo.caja(mut l, 0, h[1], h[0], h[3], 4278190080);
+        lienzo.caja(mut l, h[0] + h[2], h[1], an - h[0] - h[2], h[3], 4278190080);
+        if not video.pinta(ref a.cine[0].v, mut l.px, an, al, h[0], h[1], h[2], h[3]) { lienzo.caja(mut l, h[0], h[1], h[2], h[3], 4278190080); }
+        // Con los mandos a la vista, los subtítulos suben para no quedar debajo.
+        let libre = barra_y(al) - 14 - h[1];
+        let alto = if con_mandos(ref a, ahora) and h[3] > libre and libre > 60 { libre } else { h[3] };
+        video.subtitula(ref a.cine[0].v, mut l.px, an, al, h[0], h[1], h[2], alto, a.cine[0].t, a.letra);
+        if con_mandos(ref a, ahora) {
+            pinta_mandos(mut l, mut t, ref a);
+            if sobre_barra(ref a, al) { pinta_mini(mut l, mut t, ref a); }
+        }
+    }
+    if a.con_lista or a.cine.len() == 0 { pinta_lista(mut l, mut t, ref a); }
+    if ahora < a.aviso_hasta and a.aviso != "" {
+        let m = lienzo.mide(mut t.negrita, ref a.aviso);
+        let ancho = menor(m + 36, an - 40);
+        let x = an - ancho - 20;
+        lienzo.redonda(mut l, x, 20, ancho, 38, 19, fondo(), 215);
+        let _a = lienzo.escribe(mut l, mut t.negrita, x + 18, 44, ancho - 30, ref a.aviso, blanco());
+    }
+}
+
+/// El cuadro del sitio al que se saltaría, encima de la barra.
+fn pinta_mini(l: mut Lienzo, t: mut Letras, a: ref Sala) effects { extern, alloc } {
+    let an = l.an;
+    let al = l.al;
+    let mut x = a.raton_x - 104;
+    if x < 12 { x = 12; }
+    if x > an - 220 { x = an - 220; }
+    if x < 0 { return (); }
+    let y = barra_y(al) - 158;
+    if y < 0 { return (); }
+    let donde = segundo_en(ref a, a.raton_x, an);
+    if a.mini.len() > 0 and not a.mini_llega {
+        lienzo.redonda(mut l, x - 3, y - 3, 214, 123, 6, fondo(), 255);
+        let _p = video.pinta(ref a.mini[0], mut l.px, an, al, x, y, 208, 117);
+    }
+    let mut dice = reloj(donde.to_i64());
+    let mut nombre = "";
+    for k in a.capitulos { if k.empieza <= donde { nombre = k.titulo.copy(); } }
+    if nombre != "" { dice = dice + "  " + nombre; }
+    let m = menor(204, lienzo.mide(mut t.normal, ref dice));
+    let _e = lienzo.escribe(mut l, mut t.normal, x + 104 - m / 2, y + 137, 208, ref dice, blanco());
+}
+
+/// Trabaja un poco en el cuadro pequeño, si el ratón está en la barra.
+fn cuida_mini(a: mut Sala, leer: ref Key[FsRead], an: I32, al: I32) effects { extern, alloc, clock.read, fs.read } {
+    if not sobre_barra(ref a, al) or a.cine[0].v.ancho == 0 { return (); }
+    if a.mini.len() == 0 {
+        match video.abrir(ref leer, ref a.ruta) {
+            Ok(v) => {
+                let _s = video.elige_sonido(ref v, -1);
+                let _t = video.elige_subtitulos(ref v, -1);
+                a.mini.push(v);
+            },
+            Err(_) => { return (); },
+        }
+    }
+    let quiero = segundo_en(ref a, a.raton_x, an);
+    if not a.mini_llega and (quiero - a.mini_t).abs() > a.cine[0].v.dura / an.to_f64() {
+        let _s = video.salta(ref a.mini[0], quiero);
+        a.mini_t = quiero;
+        a.mini_llega = true;
+    }
+    let t0 = sdl.ahora();
+    while a.mini_llega and sdl.ahora() - t0 < 6 {
+        match video.anda(ref a.mini[0]) {
+            video.Marcha.Avanza => {},
+            _ => { a.mini_llega = false; },
+        }
+        if video.en_cola(ref a.mini[0]) > 0 { let _p = video.pasa(ref a.mini[0]); a.mini_llega = false; a.sucia = true; }
+    }
+}
+
+fn con_mandos(a: ref Sala, ahora: U64) -> Bool { ahora < a.mandos or not a.cine[0].en_marcha or a.arrastra > 0 }
+
+// ---- Eventos
+
+fn sin_ultima(t: ref Text) -> Text effects { alloc } {
+    let mut b = t.bytes();
+    let mut sigue = b.len() > 0;
+    while sigue {
+        // Los bytes 10xxxxxx son la cola de un carácter de varios.
+        let x = b.pop().unwrap_or(0);
+        sigue = b.len() > 0 and x & 192 == 128;
+    }
+    b.utf8().unwrap_or("")
+}
+
+fn baja(a: mut Sala, cuanto: I64, al: I32) {
+    let n: I64 = a.fichas.len();
+    if n == 0 { return (); }
+    let filas: U64 = mayor(1, (al - 64) / alto_fila());
+    let e: I64 = a.elegida;
+    let mut x = e + cuanto;
+    if x < 0 { x = 0; }
+    if x >= n { x = n - 1; }
+    a.elegida = x;
+    if a.elegida < a.primera { a.primera = a.elegida; }
+    if a.elegida >= a.primera + filas { a.primera = a.elegida + 1 - filas; }
+}
+
+fn quita_lista(a: mut Sala) { if a.cine.len() > 0 { a.con_lista = false; } }
+
+fn pulsa_lista(a: mut Sala, k: Tecla, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref Ventana, al: I32) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    let pagina: I64 = mayor(1, (al - 64) / alto_fila());
+    match k {
+        Tecla.Arriba => { baja(mut a, -1, al); },
+        Tecla.Abajo => { baja(mut a, 1, al); },
+        Tecla.AvanzaPagina => { baja(mut a, -pagina, al); },
+        Tecla.RetrocedePagina => { baja(mut a, pagina, al); },
+        Tecla.Inicio => { baja(mut a, -1000000, al); },
+        Tecla.Fin => { baja(mut a, 1000000, al); },
+        Tecla.Intro => { abre_elegida(mut a, ref leer, ref s, ref db, ref v); },
+        Tecla.Tabulador => { quita_lista(mut a); },
+        Tecla.Escape => { if a.busca != "" { a.busca = ""; refresca(mut a, ref db); } else { quita_lista(mut a); } },
+        Tecla.Borrar => { a.busca = sin_ultima(ref a.busca); refresca(mut a, ref db); },
+        Tecla.Espacio => { a.busca = a.busca + " "; refresca(mut a, ref db); },
+        Tecla.Letra(c) => { a.busca = a.busca + c; a.elegida = 0; a.primera = 0; refresca(mut a, ref db); },
+        _ => {},
+    }
+}
+
+fn pulsa(a: mut Sala, k: Tecla, mayus: Bool, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref Ventana) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    match k {
+        Tecla.Espacio => { marcha(mut a, ref s); },
+        Tecla.Izquierda => { mueve(mut a, ref s, if mayus { -60.0 } else { -5.0 }); },
+        Tecla.Derecha => { mueve(mut a, ref s, if mayus { 60.0 } else { 5.0 }); },
+        Tecla.Arriba => { let x = a.volumen + 0.05; pon_volumen(mut a, ref s, x); },
+        Tecla.Abajo => { let x = a.volumen - 0.05; pon_volumen(mut a, ref s, x); },
+        Tecla.AvanzaPagina => { capitulo(mut a, ref s, false); },
+        Tecla.RetrocedePagina => { capitulo(mut a, ref s, true); },
+        Tecla.Inicio => { salta(mut a, ref s, 0.0); },
+        Tecla.Tabulador => { a.con_lista = true; refresca(mut a, ref db); },
+        Tecla.Escape => { if a.completa { completa(mut a, ref v); } else { a.con_lista = true; refresca(mut a, ref db); } },
+        Tecla.Letra(c) => {
+            if c == "f" { completa(mut a, ref v); }
+            if c == "m" { calla(mut a, ref s); }
+            if c == "a" { otro_sonido(mut a, ref s); }
+            if c == "s" { otros_subtitulos(mut a, ref leer, ref s); }
+            if c == "c" { captura(mut a, ref escribir); }
+            if c == "l" { a.con_lista = true; refresca(mut a, ref db); }
+            if c == "+" { pon_velocidad(mut a, ref s, 1.1); }
+            if c == "-" { pon_velocidad(mut a, ref s, 0.9090909); }
+            if c == "0" { pon_velocidad(mut a, ref s, 0.0); }
+            if c == "." { if a.cine.len() > 0 { let _u = cine.un_cuadro(mut a.cine[0], ref s); a.sucia = true; } }
+            if c == "n" { let _o = otro(mut a, ref leer, ref s, ref db, ref v, true); }
+            if c == "p" { let _o = otro(mut a, ref leer, ref s, ref db, ref v, false); }
+            if c == "g" or c == "h" { atrasa(mut a, if c == "g" { -0.05 } else { 0.05 }); }
+            if c == "t" { a.letra = if a.letra > 1.9 { 0.7 } else { a.letra + 0.15 }; a.sucia = true; }
+        },
+        _ => {},
+    }
+}
+
+fn atrasa(a: mut Sala, cuanto: F64) effects { extern, alloc, clock.read } {
+    if a.cine.len() == 0 { return (); }
+    a.cine[0].atraso += cuanto;
+    let x = a.cine[0].atraso * 1000.0;
+    let ms: I64 = (if x < 0.0 { x - 0.5 } else { x + 0.5 }).to_i64();
+    di(mut a, "Imagen atrasada " + ms.to_text() + " ms");
+}
+
+fn clic(a: mut Sala, t: mut Letras, x: I32, y: I32, veces: I32, an: I32, al: I32, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref Ventana) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    if a.con_lista and (x < ancho_lista() or a.cine.len() == 0) {
+        if y >= 64 {
+            let i = a.primera + ((y - 64) / alto_fila());
+            if i < a.fichas.len() { a.elegida = i; if veces >= 2 { abre_elegida(mut a, ref leer, ref s, ref db, ref v); } }
+        }
+        return ();
+    }
+    if a.con_lista { quita_lista(mut a); return (); }
+    if a.cine.len() == 0 { return (); }
+    if y > barra_y(al) - 12 {
+        if sobre_barra(ref a, al) { a.arrastra = 1; let d = segundo_en(ref a, x, an); salta(mut a, ref s, d); return (); }
+        if cerca(x, 44, 22) { marcha(mut a, ref s); return (); }
+        let botones = nombres_botones(ref a);
+        let sitios = donde_botones(mut t, ref botones, an);
+        let mut cual: U64 = 99;
+        for i in 0..botones.len() { if x >= sitios[i * 2] - 8 and x < sitios[i * 2] + sitios[i * 2 + 1] + 8 { cual = i; } }
+        if cual == 0 { a.con_lista = true; refresca(mut a, ref db); }
+        if cual == 1 { otro_sonido(mut a, ref s); }
+        if cual == 2 { otros_subtitulos(mut a, ref leer, ref s); }
+        if cual == 3 { pon_velocidad(mut a, ref s, if a.cine[0].velocidad > 1.9 { 0.0 } else { 1.25 }); }
+        if cual == 4 { captura(mut a, ref escribir); }
+        if cual == 5 { calla(mut a, ref s); }
+        if cual == 6 { completa(mut a, ref v); }
+        return ();
+    }
+    if veces == 2 { completa(mut a, ref v); marcha(mut a, ref s); } else { marcha(mut a, ref s); }
+}
+
+/// Hace lo que pide un evento.
+pub fn atiende(a: mut Sala, e: Evento, t: mut Letras, leer: ref Key[FsRead], escribir: ref Key[FsWrite], s: ref Sonido, db: ref Db, v: ref Ventana, an: I32, al: I32) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    match e {
+        Evento.Cerrar => { a.acaba = true; },
+        Evento.Pulsa(k, mayus, control) => {
+            a.sucia = true;
+            if control { if es_letra(ref k, ref "q") { a.acaba = true; } return (); }
+            if a.con_lista or a.cine.len() == 0 { pulsa_lista(mut a, k.copy(), ref leer, ref s, ref db, ref v, al); } else { pulsa(mut a, k.copy(), mayus, ref leer, ref escribir, ref s, ref db, ref v); }
+        },
+        Evento.Raton(x, y) => {
+            if x != a.raton_x or y != a.raton_y { despierta(mut a); }
+            a.raton_x = x;
+            a.raton_y = y;
+            if a.arrastra == 1 { let d = segundo_en(ref a, x, an); if (d - a.cine[0].t).abs() > a.cine[0].v.dura / an.to_f64() * 3.0 and not a.cine[0].saltando { salta(mut a, ref s, d); } }
+        },
+        Evento.Boton(x, y, cual, baja, veces) => {
+            a.raton_x = x;
+            a.raton_y = y;
+            despierta(mut a);
+            if cual == 1 and baja { clic(mut a, mut t, x, y, veces, an, al, ref leer, ref escribir, ref s, ref db, ref v); }
+            if not baja and a.arrastra == 1 {
+                a.arrastra = 0;
+                let d = segundo_en(ref a, x, an);
+                salta(mut a, ref s, d);
+            }
+        },
+        Evento.Rueda(x, _, pasos) => {
+            if a.con_lista and (x < ancho_lista() or a.cine.len() == 0) {
+                let caben: I64 = mayor(1, (al - 64) / alto_fila());
+                let n: I64 = a.fichas.len();
+                let p: I64 = a.primera;
+                let mut q = p - pasos * 3;
+                if q > n - caben { q = n - caben; }
+                if q < 0 { q = 0; }
+                a.primera = q;
+                a.sucia = true;
+            } else {
+                let x2 = a.volumen + pasos.to_f32() * 0.05;
+                pon_volumen(mut a, ref s, x2);
+            }
+        },
+        _ => { a.sucia = true; },
+    }
+}
+
+fn es_letra(k: ref Tecla, cual: ref Text) -> Bool {
+    match k {
+        Tecla.Letra(c) => c == cual,
+        _ => false,
+    }
+}
+
+/// Lee, descifra y pone el reloj en hora. Da true si hay que volver a pintar.
+pub fn late(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref Ventana, an: I32, al: I32) -> Bool effects { extern, alloc, clock.read, fs.read, fs.write } {
+    let ahora = sdl.ahora();
+    if a.cine.len() == 0 { let x = a.sucia or ahora < a.aviso_hasta + 100; return x; }
+    cine.alimenta(mut a.cine[0], ref s, 10);
+    let nuevo = cine.late(mut a.cine[0], ref s);
+    cuida_mini(mut a, ref leer, an, al);
+    if ahora - a.apuntado > 5000 { a.apuntado = ahora; recuerda(mut a, ref db); }
+    if cine.acabado(ref a.cine[0], ref s) {
+        let ruta = a.ruta.copy();
+        let _v = vistos.apunta(ref db, ref ruta, 0, a.cine[0].v.dura.to_i64());
+        // Al salir no se apunta el final como si fuera un sitio en el que seguir.
+        a.cine[0].t = 0.0;
+        if not otro(mut a, ref leer, ref s, ref db, ref v, true) {
+            a.cine = [];
+            a.mini = [];
+            a.con_lista = true;
+            refresca(mut a, ref db);
+        }
+        return true;
+    }
+    // Un poco después de quitarse los mandos y los avisos hay que pintar una vez más para que desaparezcan.
+    nuevo or a.sucia or a.con_lista and nuevo or ahora < a.mandos + 60 or ahora < a.aviso_hasta + 60
+}

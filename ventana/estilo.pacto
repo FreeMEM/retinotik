@@ -1,0 +1,70 @@
+module medios.ventana.estilo level 1
+
+use bibliotecas.letras
+use bibliotecas.letras.{Tipo}
+use medios.ventana.lienzo
+use medios.ventana.lienzo.{Lienzo}
+
+// Lo que comparten las ventanas de los reproductores: colores, letras y botones.
+
+// Los colores.
+/// El fondo de la ventana.
+pub fn fondo() -> U32 { 4279308310 }
+/// El de un panel.
+pub fn panel() -> U32 { 4279900191 }
+/// Lo que se lee.
+pub fn claro() -> U32 { 4293454304 }
+/// Lo que se lee menos.
+pub fn medio() -> U32 { 4288385428 }
+/// Lo que apenas se ve.
+pub fn tenue() -> U32 { 4283319384 }
+/// Lo elegido, y los huecos.
+pub fn realce() -> U32 { 4280953394 }
+/// Lo que manda.
+pub fn ambar() -> U32 { 4294950733 }
+/// Los títulos.
+pub fn blanco() -> U32 { 4294967295 }
+
+/// Los tres tamaños de letra de la ventana.
+pub type Letras {
+    normal: Tipo,
+    negrita: Tipo,
+    grande: Tipo,
+}
+
+/// El mayor de los dos.
+pub fn mayor(a: I32, b: I32) -> I32 { if a > b { a } else { b } }
+/// El menor de los dos.
+pub fn menor(a: I32, b: I32) -> I32 { if a < b { a } else { b } }
+
+/// ¿Están a menos de `r`?
+pub fn cerca(a: I32, b: I32, r: I32) -> Bool { a - b < r and b - a < r }
+
+/// Unos segundos como 3:07, o 1:02:03.
+pub fn reloj(s: U64) -> Text effects { alloc } {
+    let r = s % 60;
+    let m = s / 60 % 60;
+    let horas = s / 3600;
+    let cola = m.to_text() + ":" + (if r < 10 { "0" } else { "" }) + r.to_text();
+    if horas == 0 { return cola; }
+    horas.to_text() + ":" + (if m < 10 { "0" } else { "" }) + cola
+}
+
+fn tipo(nombre: ref Text, px: I32) -> Result[Tipo, Text] effects { extern, alloc } requires px >= 6 and px <= 48 "los dibujos son de 64 píxeles como mucho" {
+    match letras.abrir(ref nombre, px) {
+        Some(t) => Ok(t),
+        None => Err("no encuentro letras en este sistema"),
+    }
+}
+
+
+/// Abre las letras.
+pub fn abre_letras() -> Result[Letras, Text] effects { extern, alloc } {
+    Ok(Letras { normal: tipo(ref "Noto Sans", 14)?, negrita: tipo(ref "Noto Sans:bold", 14)?, grande: tipo(ref "Noto Sans:bold", 28)? })
+}
+
+/// Un botón redondo, más claro con el ratón encima.
+pub fn boton(l: mut Lienzo, raton_x: I32, raton_y: I32, x: I32, y: I32, r: I32, color: U32) {
+    let dentro = (raton_x - x) * (raton_x - x) + (raton_y - y) * (raton_y - y) <= r * r;
+    lienzo.redonda(mut l, x - r, y - r, r * 2, r * 2, r, if dentro { lienzo.mezcla(color, blanco(), 40) } else { color }, 255);
+}

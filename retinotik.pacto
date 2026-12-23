@@ -1,0 +1,42 @@
+module medios.reproductor_video level 1
+
+use bibliotecas.sdl
+use medios.ventana.lienzo
+use medios.ventana.estilo
+use medios.ventana.sala
+
+// El reproductor de vídeo. Se lanza con la carpeta de los vídeos: --root ~/Vídeos
+//
+// En la lista, escribir busca e Intro abre. Con un vídeo: espacio para y sigue; las flechas saltan 5 segundos, o 60 con
+// Mayús, y cambian el volumen; AvPág y RePág van por capítulos; a y s cambian el sonido y los subtítulos; t, el tamaño de
+// la letra; + - y 0, la velocidad; el punto pasa un cuadro; g y h ajustan la imagen al sonido; c guarda una captura; n y p
+// pasan al siguiente y al anterior; m calla; f llena la pantalla; l o Tabulador enseñan la lista; Control+Q sale.
+
+fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { extern, alloc, clock.read, fs.read, fs.write } {
+    let db = sala.abre_vistos(ref leer, ref escribir)?;
+    let v = sdl.abrir_ventana(ref "Vídeo", 1280, 720)?;
+    let s = sdl.abrir_sonido(48000, 2)?;
+    let mut t = estilo.abre_letras()?;
+    let mut a = sala.nueva(ref leer, ref db);
+    let _v = sdl.volumen(ref s, a.volumen * a.volumen);
+    let mut l = lienzo.nuevo(1280, 720);
+    while not a.acaba {
+        let m = sdl.tamano(ref v);
+        if m[0] != l.an or m[1] != l.al { if m[0] > 0 and m[1] > 0 { l = lienzo.nuevo(m[0], m[1]); a.sucia = true; } }
+        let mut espera: I32 = if a.cine.len() == 0 { 50 } else { 2 };
+        let mut hay = true;
+        while hay {
+            match sdl.evento(ref v, espera) {
+                Some(e) => { sala.atiende(mut a, e, mut t, ref leer, ref escribir, ref s, ref db, ref v, l.an, l.al); },
+                None => { hay = false; },
+            }
+            espera = 0;
+        }
+        if sala.late(mut a, ref leer, ref s, ref db, ref v, l.an, l.al) {
+            sala.pinta(mut l, mut t, mut a);
+            let _e = sdl.ensenar(ref v, ref l.px, l.an, l.al);
+        }
+    }
+    sala.recuerda(mut a, ref db);
+    Ok(())
+}

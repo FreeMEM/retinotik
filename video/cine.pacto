@@ -1,0 +1,180 @@
+module medios.video.cine level 1
+
+use bibliotecas.sdl
+use bibliotecas.sdl.{Sonido}
+use bibliotecas.video
+use bibliotecas.video.{Video, Marcha}
+use medios.video.estira
+use medios.video.estira.{Estira}
+
+// Lleva un vídeo a su paso: mantiene llenas las colas, sabe por qué segundo va y pasa cada cuadro cuando le toca.
+//
+// Manda el sonido: el reloj es lo que ha salido por los altavoces. Sin sonido, manda el reloj del sistema.
+
+pub type Cine {
+    v: Video,
+    /// El segundo por el que va lo que se ve y se oye.
+    t: F64,
+    /// Los milisegundos del sistema la última vez que se miró.
+    ms: U64,
+    velocidad: F64,
+    en_marcha: Bool,
+    /// El segundo en el que acaba el sonido que ya está en la cola de los altavoces.
+    son_hasta: F64,
+    estira: Estira,
+    /// Acaba de saltar y aún no ha llegado el cuadro de ese sitio.
+    saltando: Bool,
+    /// No queda nada por leer.
+    leido: Bool,
+    /// Lo que se atrasa el sonido respecto a la imagen, en segundos.
+    atraso: F64,
+    con_sonido: Bool,
+}
+
+/// Prepara un vídeo recién abierto, parado en su principio.
+pub fn nuevo(v: Video) -> Cine effects { extern, alloc } {
+    let mut con_sonido = false;
+    for p in video.pistas(ref v) { if p.puesta and es_sonido(ref p) { con_sonido = true; } }
+    Cine {
+        v: v, t: 0.0, ms: 0, velocidad: 1.0, en_marcha: true, son_hasta: 0.0, estira: estira.nuevo(), saltando: true, leido: false, atraso: 0.0,
+        con_sonido: con_sonido,
+    }
+}
+
+fn es_sonido(p: ref video.Pista) -> Bool {
+    match p.clase {
+        video.Clase.Sonido => true,
+        _ => false,
+    }
+}
+
+/// Salta a ese segundo.
+pub fn salta(c: mut Cine, s: ref Sonido, t: F64) effects { extern, alloc, fs.read } {
+    let mut a = if t < 0.0 { 0.0 } else { t };
+    if c.v.dura > 0.0 and a > c.v.dura - 0.2 { a = c.v.dura - 0.2; }
+    let _v = sdl.vaciar(ref s);
+    let _s = video.salta(ref c.v, a);
+    c.t = a;
+    c.son_hasta = a;
+    c.estira = estira.nuevo();
+    c.saltando = true;
+    c.leido = false;
+}
+
+/// Para o sigue.
+pub fn marcha(c: mut Cine, s: ref Sonido, si: Bool) effects { extern } {
+    c.en_marcha = si;
+    let _m = sdl.sonar(ref s, si);
+}
+
+/// Cambia la velocidad, entre un cuarto y cuatro veces la normal.
+pub fn pon_velocidad(c: mut Cine, s: ref Sonido, v: F64) effects { extern, alloc, fs.read } {
+    c.velocidad = if v < 0.25 { 0.25 } else { if v > 4.0 { 4.0 } else { v } };
+    let t = c.t;
+    salta(mut c, ref s, t);
+}
+
+/// Cambia la pista de sonido; -1 lo quita.
+pub fn elige_sonido(c: mut Cine, s: ref Sonido, cual: I32) effects { extern, alloc, fs.read } {
+    c.con_sonido = video.elige_sonido(ref c.v, cual) and cual >= 0;
+    let t = c.t;
+    salta(mut c, ref s, t);
+}
+
+/// Manda a los altavoces el sonido que haya. Si empieza más tarde de lo que toca, rellena con silencio.
+fn oye(c: mut Cine, s: ref Sonido) effects { extern, alloc } {
+    let mut m: List[I16] = [];
+    for i in 0..9600 { m.push(0); let _i = i; }
+    let mut t = 0.0;
+    let n = video.sonido(ref c.v, mut m, mut t);
+    if n == 0 { return (); }
+    let mut trozo: List[I16] = [];
+    let hueco = t - c.son_hasta - estira.dentro(ref c.estira) / 48000.0;
+    if hueco > 0.04 and hueco < 600.0 {
+        let faltan: U64 = (if hueco > 2.0 { 2.0 } else { hueco } * 48000.0).to_i64();
+        for i in 0..faltan * 2 { trozo.push(0); let _i = i; }
+        t -= faltan.to_f64() / 48000.0;
+    }
+    for i in 0..n * 2 { trozo.push(m[i]); }
+    if c.velocidad == 1.0 {
+        let _p = sdl.poner(ref s, ref trozo);
+        c.son_hasta = t + (trozo.len() / 2).to_f64() / 48000.0;
+    } else {
+        let mut sale: List[I16] = [];
+        estira.pasa(mut c.estira, ref trozo, mut sale, c.velocidad);
+        if sale.len() > 0 { let _p = sdl.poner(ref s, ref sale); }
+        c.son_hasta = t + (trozo.len() / 2).to_f64() / 48000.0 - estira.dentro(ref c.estira) / 48000.0;
+    }
+}
+
+/// Llena las colas, como mucho durante `ms` milisegundos.
+pub fn alimenta(c: mut Cine, s: ref Sonido, ms: U64) effects { extern, alloc, clock.read, fs.read } {
+    let t0 = sdl.ahora();
+    let mut sigue = not c.leido;
+    while sigue {
+        match video.anda(ref c.v) {
+            Marcha.Lleno => { sigue = false; },
+            Marcha.Acabado => { sigue = false; c.leido = true; },
+            Marcha.Avanza => {},
+        }
+        // Con la imagen y un cuarto de segundo de sonido basta por ahora.
+        if c.con_sonido and sdl.pendientes(ref s) < 14400 { oye(mut c, ref s); }
+        if video.en_cola(ref c.v) >= 6 and (not c.con_sonido or sdl.pendientes(ref s) >= 12000) { sigue = false; }
+        if sdl.ahora() - t0 >= ms { sigue = false; }
+    }
+    if c.con_sonido and sdl.pendientes(ref s) < 14400 { oye(mut c, ref s); }
+}
+
+/// Pone el reloj en hora y pasa los cuadros que tocan. Da true si hay que volver a pintar.
+pub fn late(c: mut Cine, s: ref Sonido) -> Bool effects { extern, clock.read } {
+    let ahora = sdl.ahora();
+    let paso = (ahora - c.ms).to_f64() / 1000.0;
+    c.ms = ahora;
+    let mut nuevo = false;
+    if c.saltando {
+        // El primer cuadro sale en cuanto llega, aunque esté en pausa.
+        if video.en_cola(ref c.v) > 0 or c.v.ancho == 0 or c.leido {
+            nuevo = video.pasa(ref c.v);
+            c.saltando = false;
+        }
+        return nuevo;
+    }
+    if c.en_marcha {
+        let quedan = sdl.pendientes(ref s);
+        if c.con_sonido and quedan > 0 {
+            let oido = c.son_hasta - quedan.to_f64() / 48000.0 * c.velocidad;
+            // Los altavoces cogen el sonido a tirones: se sigue el reloj del sistema y se corrige poco a poco.
+            let calculo = c.t + paso * c.velocidad;
+            let falla = oido - calculo;
+            c.t = if falla > 0.12 or falla < -0.12 { oido } else { calculo + falla * 0.05 };
+        } else {
+            // Sin sonido en la cola solo avanza si ya no va a haberlo o si hay imagen que enseñar.
+            if not c.con_sonido or c.leido or c.son_hasta + 0.5 < c.t { if paso < 0.5 { c.t += paso * c.velocidad; } }
+        }
+    }
+    let mut sigue = true;
+    while sigue {
+        match video.cuando(ref c.v, 0) {
+            Some(t) => { if t <= c.t - c.atraso + 0.004 and video.pasa(ref c.v) { nuevo = true; } else { sigue = false; } },
+            // Un cuadro sin hora se enseña en cuanto llega.
+            None => { if video.en_cola(ref c.v) > 0 { nuevo = video.pasa(ref c.v); } sigue = false; },
+        }
+    }
+    nuevo
+}
+
+/// Enseña el cuadro siguiente y se queda en él.
+pub fn un_cuadro(c: mut Cine, s: ref Sonido) -> Bool effects { extern } {
+    marcha(mut c, ref s, false);
+    let hay = video.pasa(ref c.v);
+    match video.cuando(ref c.v, -1) {
+        Some(t) => { c.t = t; },
+        None => {},
+    }
+    hay
+}
+
+/// Se ha acabado: no queda nada por leer, por ver ni por oír.
+pub fn acabado(c: ref Cine, s: ref Sonido) -> Bool effects { extern } {
+    c.leido and video.en_cola(ref c.v) == 0 and sdl.pendientes(ref s) == 0 and (c.v.dura == 0.0 or c.t >= c.v.dura - 0.5 or c.con_sonido)
+}

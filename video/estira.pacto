@@ -1,0 +1,82 @@
+module medios.video.estira level 1
+
+// Cambia la velocidad del sonido sin cambiar su tono: lo parte en trozos, se salta (o repite) parte de cada uno y los une
+// donde más se parecen.
+
+fn trozo() -> U64 { 960 }
+fn cruce() -> U64 { 480 }
+fn busca() -> U64 { 480 }
+
+pub type Estira {
+    /// Lo que ha entrado y aún hace falta, estéreo.
+    entra: List[I16],
+    /// Lo que seguía al último trozo: con eso se cruza el siguiente.
+    sigue: List[I16],
+    /// Por dónde va, en instantes de `entra`.
+    pos: F64,
+}
+
+/// Vacío, para empezar o tras un salto.
+pub fn nuevo() -> Estira { Estira { entra: [], sigue: [], pos: 0.0 } }
+
+/// Cuánto se parecen lo que hay en `i` y lo que tocaba seguir. Mira uno de cada cuatro instantes.
+fn parecido(e: ref Estira, i: U64) -> F32 {
+    let mut s: F32 = 0.0;
+    let mut n: F32 = 1.0;
+    let mut k: U64 = 0;
+    while k < cruce() {
+        let a = e.entra[(i + k) * 2].to_f32() + e.entra[(i + k) * 2 + 1].to_f32();
+        let b = e.sigue[k * 2].to_f32() + e.sigue[k * 2 + 1].to_f32();
+        s += a * b;
+        n += a * a;
+        k += 4;
+    }
+    s / n.sqrt()
+}
+
+/// Mete sonido estéreo y deja en `sale` lo que se pueda hacer con él, a `velocidad` veces la normal.
+pub fn pasa(e: mut Estira, m: ref List[I16], sale: mut List[I16], velocidad: F64) effects { alloc }
+    requires velocidad >= 0.25 and velocidad <= 4.0 "más allá no se entiende nada"
+{
+    for x in m { e.entra.push(x); }
+    let total = e.entra.len() / 2;
+    let mut i: U64 = e.pos.to_i64();
+    while i + busca() * 2 + trozo() + cruce() < total {
+        // El sitio que más se parece, entre los de alrededor.
+        let mut mejor = i;
+        if e.sigue.len() > 0 {
+            let mut nota: F32 = -1000000000.0;
+            let mut j = i;
+            while j < i + busca() * 2 {
+                let x = parecido(ref e, j);
+                if x > nota { nota = x; mejor = j; }
+                j += 8;
+            }
+            for k in 0..cruce() {
+                let w = k.to_f32() / cruce().to_f32();
+                for lado in 0..2 {
+                    let a = e.sigue[k * 2 + lado].to_f32();
+                    let b = e.entra[(mejor + k) * 2 + lado].to_f32();
+                    sale.push((a + (b - a) * w).to_i64());
+                }
+            }
+        } else {
+            for k in 0..cruce() * 2 { sale.push(e.entra[mejor * 2 + k]); }
+        }
+        for k in cruce() * 2..trozo() * 2 { sale.push(e.entra[mejor * 2 + k]); }
+        let mut sigue: List[I16] = [];
+        for k in 0..cruce() * 2 { sigue.push(e.entra[(mejor + trozo()) * 2 + k]); }
+        e.sigue = sigue;
+        e.pos += trozo().to_f64() * velocidad;
+        i = e.pos.to_i64();
+    }
+    // Tira lo que ya no hace falta.
+    let fuera = if i < total { i } else { total };
+    let mut queda: List[I16] = [];
+    for k in fuera * 2..e.entra.len() { queda.push(e.entra[k]); }
+    e.entra = queda;
+    e.pos -= fuera.to_f64();
+}
+
+/// Los instantes que han entrado y aún no han salido.
+pub fn dentro(e: ref Estira) -> F64 { (e.entra.len() / 2).to_f64() - e.pos }
