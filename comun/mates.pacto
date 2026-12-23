@@ -50,3 +50,18 @@ pub fn redondea(x: F64) -> I64 {
     let n = y.to_i64();
     if n.to_f64() > y { n - 1 } else { n }
 }
+
+/// El logaritmo en base 2 de `x`.
+pub fn log2(x: F64) -> F64 requires x > 0.0 "el cero y los negativos no tienen" {
+    let mut y = x;
+    let mut e = 0.0;
+    while y >= 1.5 { y = y / 2.0; e += 1.0; }
+    while y < 0.75 { y = y * 2.0; e -= 1.0; }
+    // ln(y) = 2·(z + z³/3 + z⁵/5 + …), con z = (y - 1) / (y + 1), que aquí no pasa de 0,2.
+    let z = (y - 1.0) / (y + 1.0);
+    let z2 = z * z;
+    let mut suma = 0.0;
+    let mut p = z;
+    for i in 0..12 { suma += p / (i * 2 + 1).to_f64(); p = p * z2; }
+    e + suma * 2.8853900817779268
+}
