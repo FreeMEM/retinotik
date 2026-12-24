@@ -6,7 +6,7 @@ pkgdesc="Reproductor de vídeo escrito en Pacto"
 arch=('x86_64')
 url="https://github.com/FreeMEM/retinotik"
 license=('MIT OR Apache-2.0')
-depends=('sdl3' 'ffmpeg' 'libass' 'sqlite' 'freetype2' 'fontconfig' 'systemd-libs')
+depends=('sdl3' 'ffmpeg' 'libass' 'sqlite' 'freetype2' 'fontconfig' 'ttf-font' 'systemd-libs')
 options=('!debug')
 
 package() {
