@@ -12,7 +12,7 @@ permissions:
 
 env:
   # El commit de Pacto con el que se construye.
-  PACTO: fcfb278287ad199ec92d66fd87fb69e4dc17265c
+  PACTO: 9f8156c08fc2eefcf2f2954e4f3a22531085ca10
 
 jobs:
   deb:
