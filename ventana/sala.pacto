@@ -179,6 +179,8 @@ pub fn abre(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: re
             sdl.titulo(ref v, ref titulo);
             let mut c = cine.nuevo(x);
             c.de_noche = a.noche;
+            let atraso: I64 = vistos.elegido(ref db, ref ruta, ref "atraso").parse_int().unwrap_or(0);
+            if atraso > -60000 and atraso < 60000 { c.atraso = atraso.to_f64() / 1000.0; }
             cine.marcha(mut c, ref s, true);
             if desde > 5 { cine.salta(mut c, ref s, desde.to_f64()); }
             a.cine.push(c);
@@ -461,7 +463,7 @@ pub fn que_hay(a: ref Sala) -> Text effects { alloc } {
     t = t + ", subtítulos " + (if a.subtitulo < 0 { "no" } else { if a.subtitulo < np { nombre_pista(ref a.pistas[a.subtitulo]) } else { a.subtitulos[a.subtitulo - np].copy() } });
     for v in a.vobsub { t = t + " " + vobsub.idioma(ref v); }
     t + ", volumen " + (a.volumen * 100.0 + 0.5).to_i64().to_text() + ", letra " + (a.letra * 100.0 + 0.5).to_i64().to_text()
-        + ", " + nombre_forma(a.forma) + ", retraso " + a.retraso.to_text() + ", trozo " + a.trozo_a.to_text() + " " + a.trozo_b.to_text() + (if a.noche { ", modo noche" } else { "" }) + (if tono.intacto(ref a.tono) { "" } else { ", tono " + tono.escribe(ref a.tono) })
+        + ", " + nombre_forma(a.forma) + ", retraso " + a.retraso.to_text() + ", trozo " + a.trozo_a.to_text() + " " + a.trozo_b.to_text() + (if a.cine.len() > 0 and a.cine[0].atraso != 0.0 { ", imagen atrasada " + a.cine[0].atraso.to_text() } else { "" }) + (if a.noche { ", modo noche" } else { "" }) + (if tono.intacto(ref a.tono) { "" } else { ", tono " + tono.escribe(ref a.tono) })
 }
 
 fn pon_volumen(a: mut Sala, s: ref Sonido, v: F32) effects { extern, alloc, clock.read } {
@@ -897,7 +899,7 @@ fn pulsa(a: mut Sala, k: Tecla, mayus: Bool, leer: ref Key[FsRead], escribir: re
             if c == "b" { marca_trozo(mut a); }
             if ["1", "2", "3", "4", "5", "6", "7"].contains(c) { ajusta(mut a, ref db, ref c); }
             if c == "d" { modo_noche(mut a, ref db); }
-            if c == "g" or c == "h" { atrasa(mut a, if c == "g" { -0.05 } else { 0.05 }); }
+            if c == "g" or c == "h" { atrasa(mut a, ref db, if c == "g" { -0.05 } else { 0.05 }); }
             if c == "t" { a.letra = if a.letra > 1.9 { 0.7 } else { a.letra + 0.15 }; a.sucia = true; }
         },
         _ => {},
@@ -966,11 +968,14 @@ fn marca_trozo(a: mut Sala) effects { extern, alloc, clock.read } {
     di(mut a, "Se repite desde " + reloj(t.to_i64()) + ": pulsa b donde acabe");
 }
 
-fn atrasa(a: mut Sala, cuanto: F64) effects { extern, alloc, clock.read } {
+/// Atrasa o adelanta la imagen respecto al sonido, y lo recuerda para este vídeo y su carpeta.
+fn atrasa(a: mut Sala, db: ref Db, cuanto: F64) effects { extern, alloc, clock.read, fs.read, fs.write } {
     if a.cine.len() == 0 { return (); }
-    a.cine[0].atraso += cuanto;
-    let x = a.cine[0].atraso * 1000.0;
+    let x = (a.cine[0].atraso + cuanto) * 1000.0;
     let ms: I64 = (if x < 0.0 { x - 0.5 } else { x + 0.5 }).to_i64();
+    a.cine[0].atraso = ms.to_f64() / 1000.0;
+    let valor = ms.to_text();
+    let _e = vistos.elige(ref db, ref a.ruta, ref "atraso", ref valor);
     di(mut a, "Imagen atrasada " + ms.to_text() + " ms");
 }
 
