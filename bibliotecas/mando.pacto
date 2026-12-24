@@ -1,0 +1,88 @@
+module bibliotecas.mando level 1
+
+// El mando a distancia del escritorio: las teclas multimedia, los botones de los auriculares y la barra del escritorio, que
+// en Linux hablan MPRIS por D-Bus. El programa cuenta lo que suena y pregunta qué le han pedido.
+
+extern "C" lib "systemd" {
+    type MandoC drop pacto_mando_cierra;
+    fn pacto_mando_abre(corto: ref Text, programa: ref Text) -> Option[MandoC] effects { alloc };
+    fn pacto_mando_orden(m: ref MandoC, v: mut Array[F64, 1]) -> I32 effects { alloc };
+    fn pacto_mando_pon(m: ref MandoC, estado: I32, titulo: ref Text, autor: ref Text, dura: F64, va: F64, volumen: F64) effects { alloc };
+}
+
+/// La conexión con el escritorio. Se cierra sola.
+pub type Mando {
+    m: MandoC,
+}
+
+pub enum Estado { Nada, Suena, EnPausa }
+
+/// Lo que se cuenta al escritorio. Los tiempos, en segundos; `dura` es 0 si no se sabe. El volumen, de 0 a 1.
+pub type Pieza {
+    estado: Estado,
+    titulo: Text,
+    autor: Text,
+    dura: F64,
+    va: F64,
+    volumen: F64,
+}
+
+/// Lo que piden desde fuera.
+pub enum Orden {
+    /// Para si sonaba, y sigue si no.
+    Cambia,
+    Sigue,
+    Para,
+    /// Para y vuelve al principio.
+    Acaba,
+    Siguiente,
+    Anterior,
+    /// Segundos hacia delante, o hacia atrás si son menos de cero.
+    Mueve(cuanto: F64),
+    Ve(segundo: F64),
+    Volumen(v: F64),
+    Sal,
+}
+
+/// Se presenta al escritorio. `corto` es el nombre sin espacios ni acentos. Sin escritorio que escuche da `None`.
+pub fn abrir(corto: ref Text, programa: ref Text) -> Option[Mando] effects { extern, alloc } {
+    match corto.con_cero() {
+        None => None,
+        Some(a) => match programa.con_cero() {
+            None => None,
+            Some(b) => match unsafe "los dos textos acaban en cero, y se copian" { pacto_mando_abre(ref a, ref b) } {
+                Some(m) => Some(Mando { m: m }),
+                None => None,
+            },
+        },
+    }
+}
+
+/// Lo siguiente que han pedido, si han pedido algo.
+pub fn orden(m: ref Mando) -> Option[Orden] effects { extern, alloc } {
+    let mut v: Array[F64, 1] = [0.0];
+    let n = unsafe "escribe un número y hay sitio" { pacto_mando_orden(ref m.m, mut v) };
+    if n == 1 { return Some(Orden.Cambia); }
+    if n == 2 { return Some(Orden.Sigue); }
+    if n == 3 { return Some(Orden.Para); }
+    if n == 4 { return Some(Orden.Acaba); }
+    if n == 5 { return Some(Orden.Siguiente); }
+    if n == 6 { return Some(Orden.Anterior); }
+    if n == 7 { return Some(Orden.Mueve(v[0])); }
+    if n == 8 { return Some(Orden.Ve(v[0])); }
+    if n == 9 { return Some(Orden.Volumen(v[0])); }
+    if n == 10 { return Some(Orden.Sal); }
+    None
+}
+
+/// Cuenta lo que suena. Se puede llamar a menudo: solo avisa de lo que ha cambiado.
+pub fn cuenta(m: ref Mando, p: ref Pieza) effects { extern, alloc } {
+    let estado = match p.estado { Estado.Nada => 0, Estado.Suena => 1, Estado.EnPausa => 2 };
+    match p.titulo.con_cero() {
+        None => (),
+        Some(t) => match p.autor.con_cero() {
+            None => (),
+            Some(a) => unsafe "los dos textos acaban en cero, y se copian" { pacto_mando_pon(ref m.m, estado, ref t, ref a, p.dura, p.va, p.volumen) },
+        },
+    }
+}

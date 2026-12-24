@@ -1,5 +1,6 @@
 module medios.reproductor_video level 1
 
+use bibliotecas.mando
 use bibliotecas.sdl
 use medios.ventana.lienzo
 use medios.ventana.estilo
@@ -21,6 +22,9 @@ fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result
     let mut a = sala.nueva(ref leer, ref db);
     let _v = sdl.volumen(ref s, a.volumen * a.volumen);
     let mut l = lienzo.nuevo(1280, 720);
+    // Sin escritorio que escuche, se queda vacío.
+    let escritorio = mando.abrir(ref "reproductor_video", ref "Vídeo");
+    let mut contado: U64 = 0;
     let mut vela = false;
     let mut se_veia = true;
     while not a.acaba {
@@ -40,6 +44,23 @@ fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result
                 None => { hay = false; },
             }
             espera = 0;
+        }
+        match escritorio {
+            Some(m) => {
+                let mut pide = true;
+                while pide {
+                    match mando.orden(ref m) {
+                        Some(o) => { sala.obedece(mut a, o, ref leer, ref s, ref db, ref v); contado = 0; },
+                        None => { pide = false; },
+                    }
+                }
+                if sdl.ahora() - contado >= 200 {
+                    contado = sdl.ahora();
+                    let p = sala.pieza(ref a);
+                    mando.cuenta(ref m, ref p);
+                }
+            },
+            None => {},
         }
         if sala.late(mut a, ref leer, ref s, ref db, ref v, l.an, l.al) and visible {
             sala.pinta(mut l, mut t, mut a);

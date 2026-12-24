@@ -1,6 +1,7 @@
 module medios.ventana.sala level 1
 
 use bibliotecas.sdl
+use bibliotecas.mando.{Orden, Pieza, Estado}
 use bibliotecas.sdl.{Evento, Tecla, Sonido, Ventana}
 use bibliotecas.video
 use bibliotecas.video.{Pista, Clase, Capitulo, Video}
@@ -483,6 +484,33 @@ fn modo_noche(a: mut Sala, db: ref Db) effects { extern, alloc, clock.read, fs.r
     vistos.pon_ajuste(ref db, ref "noche", if a.noche { 1 } else { 0 });
     if a.cine.len() > 0 { a.cine[0].de_noche = a.noche; a.cine[0].noche = noche.nueva(); }
     di(mut a, if a.noche { "Modo noche: voces más altas y golpes más bajos" } else { "Sonido normal" });
+}
+
+/// Lo que se está viendo, para contarlo al escritorio.
+pub fn pieza(a: ref Sala) -> Pieza effects { alloc } {
+    let volumen = a.volumen.to_f64();
+    if a.cine.len() == 0 { return Pieza { estado: Estado.Nada, titulo: "", autor: "", dura: 0.0, va: 0.0, volumen: volumen }; }
+    let mut nombre = a.ruta.copy();
+    for f in a.fichas { if f.ruta == a.ruta { nombre = f.nombre.copy(); } }
+    Pieza { estado: if a.cine[0].en_marcha { Estado.Suena } else { Estado.EnPausa }, titulo: nombre, autor: "", dura: a.cine[0].v.dura, va: a.cine[0].t, volumen: volumen }
+}
+
+/// Hace lo que piden desde las teclas multimedia, los auriculares o la barra del escritorio.
+pub fn obedece(a: mut Sala, o: Orden, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: ref Ventana) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    let hay = a.cine.len() > 0;
+    let anda = hay and a.cine[0].en_marcha;
+    match o {
+        Orden.Cambia => { if hay { marcha(mut a, ref s); } else { abre_elegida(mut a, ref leer, ref s, ref db, ref v); } },
+        Orden.Sigue => { if hay { if not anda { marcha(mut a, ref s); } } else { abre_elegida(mut a, ref leer, ref s, ref db, ref v); } },
+        Orden.Para => { if anda { marcha(mut a, ref s); } },
+        Orden.Acaba => { if anda { marcha(mut a, ref s); } salta(mut a, ref s, 0.0); },
+        Orden.Siguiente => { if hay { let _o = otro(mut a, ref leer, ref s, ref db, ref v, true); } },
+        Orden.Anterior => { if hay { let _o = otro(mut a, ref leer, ref s, ref db, ref v, false); } },
+        Orden.Mueve(x) => { mueve(mut a, ref s, x); },
+        Orden.Ve(x) => { salta(mut a, ref s, x); },
+        Orden.Volumen(x) => { pon_volumen(mut a, ref s, x.to_f32()); },
+        Orden.Sal => { a.acaba = true; },
+    }
 }
 
 fn capitulo(a: mut Sala, s: ref Sonido, adelante: Bool) effects { extern, alloc, clock.read, fs.read } {
