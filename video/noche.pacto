@@ -1,6 +1,6 @@
-module medios.video.noche level 1
+module video.noche level 1
 
-use medios.mates
+use comun.mates
 
 // Iguala el sonido de una película: sube lo flojo, que suelen ser las voces, y baja lo fuerte. Para verla de noche.
 //

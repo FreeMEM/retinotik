@@ -1,4 +1,4 @@
-module medios.mates level 1
+module comun.mates level 1
 
 // Funciones de cálculo escritas en Pacto: dan exactamente lo mismo en todas las máquinas.
 

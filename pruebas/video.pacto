@@ -1,9 +1,9 @@
-module medios.pruebas.video level 1
+module pruebas.video level 1
 
 use bibliotecas.sdl
 use bibliotecas.video
-use medios.video.cine
-use medios.ventana.lienzo
+use video.cine
+use ventana.lienzo
 
 // Prueba un vídeo sin ventana: pide el fichero, a qué segundo saltar, la velocidad y cuántos segundos verlo. Escribe cómo
 // ha ido y guarda en cuadro.bmp lo último que se vio.

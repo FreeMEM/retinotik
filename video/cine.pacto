@@ -1,13 +1,13 @@
-module medios.video.cine level 1
+module video.cine level 1
 
 use bibliotecas.sdl
 use bibliotecas.sdl.{Sonido}
 use bibliotecas.video
 use bibliotecas.video.{Video, Marcha}
-use medios.video.estira
-use medios.video.estira.{Estira}
-use medios.video.noche
-use medios.video.noche.{Noche}
+use video.estira
+use video.estira.{Estira}
+use video.noche
+use video.noche.{Noche}
 
 // Lleva un vídeo a su paso: mantiene llenas las colas, sabe por qué segundo va y pasa cada cuadro cuando le toca.
 //

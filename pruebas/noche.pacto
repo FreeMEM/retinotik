@@ -1,6 +1,6 @@
-module medios.pruebas.noche level 1
+module pruebas.noche level 1
 
-use medios.video.noche
+use video.noche
 
 // Pasa por el modo noche un fichero de sonido sin cabecera (48000 por segundo, estéreo, 16 bits). Se teclean dos nombres:
 // el que se lee y el que se escribe.

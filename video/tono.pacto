@@ -1,6 +1,6 @@
-module medios.video.tono level 1
+module video.tono level 1
 
-use medios.mates
+use comun.mates
 
 // El brillo, el contraste y el color de la imagen, cada uno de -10 a 10. En el cero se queda como viene.
 

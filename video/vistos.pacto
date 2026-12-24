@@ -1,7 +1,7 @@
-module medios.video.vistos level 1
+module video.vistos level 1
 
-use medios.llano
-use medios.musica.coleccion
+use comun.carpetas
+use comun.llano
 use bibliotecas.sqlite
 use bibliotecas.sqlite.{Dato, Db, Fallo}
 
@@ -141,7 +141,7 @@ pub fn lista(db: ref Db, ficheros: ref List[Text], busca: ref Text) -> Result[Li
                 let mut carpeta = "";
                 let trozos = r.split("/");
                 for i in 0..trozos.len() - 1 { carpeta = if i == 0 { trozos[0].copy() } else { carpeta + "/" + trozos[i] }; }
-                l.push(Ficha { ruta: r.copy(), nombre: coleccion.ultimo(ref r), carpeta: carpeta, segundo: segundo, dura: dura });
+                l.push(Ficha { ruta: r.copy(), nombre: carpetas.ultimo(ref r), carpeta: carpeta, segundo: segundo, dura: dura });
             }
         }
     }
@@ -169,7 +169,7 @@ pub fn a_medias(db: ref Db, l: ref List[Ficha], n: U64) -> Result[List[Ficha], F
 }
 
 /// El nombre de un vídeo, sin su carpeta ni su extensión.
-pub fn nombre_de(ruta: ref Text) -> Text effects { alloc } { coleccion.ultimo(ref ruta) }
+pub fn nombre_de(ruta: ref Text) -> Text effects { alloc } { carpetas.ultimo(ref ruta) }
 
 /// Por qué segundo se quedó un vídeo; 0 si no se ha visto.
 pub fn por_donde(db: ref Db, ruta: ref Text) -> U64 effects { extern, alloc, fs.read, fs.write } {
@@ -207,7 +207,7 @@ pub fn ficheros(leer: ref Key[FsRead], db: ref Db) -> Result[List[Text], Fallo] 
     sqlite.ejecutar(ref db, ref "create temp table if not exists ahora (ruta text primary key, orden text not null)", ref nada)?;
     sqlite.ejecutar(ref db, ref "delete from ahora", ref nada)?;
     sqlite.ejecutar(ref db, ref "begin", ref nada)?;
-    for r in coleccion.recorre(ref leer) {
+    for r in carpetas.recorre(ref leer) {
         if es_video(ref r) or es_subtitulo(ref r) {
             let v = [Dato.Texto(r.copy()), Dato.Texto(llano.orden(ref r))];
             sqlite.ejecutar(ref db, ref "insert or ignore into ahora values (?, ?)", ref v)?;

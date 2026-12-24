@@ -1,4 +1,4 @@
-module medios.ventana.lienzo level 1
+module ventana.lienzo level 1
 
 use bibliotecas.letras
 use bibliotecas.letras.{Tipo}

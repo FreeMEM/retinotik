@@ -1,0 +1,116 @@
+# Paquetes de Retinotik: .deb y el de pacman. Al subir una etiqueta vX.Y.Z (la de VERSION) se publica la release.
+# A mano (Actions → Release → Run workflow) solo los deja como artefactos.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # El commit de Pacto con el que se construye.
+  PACTO: fcfb278287ad199ec92d66fd87fb69e4dc17265c
+
+jobs:
+  deb:
+    # Debian 13: es la primera con SDL 3. Vale también para Ubuntu 25.04 y posteriores.
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Lo que hace falta
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential clang curl ca-certificates git pkg-config libsdl3-dev libavformat-dev libavcodec-dev libavfilter-dev libswscale-dev libswresample-dev libavutil-dev libass-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev
+      - uses: actions/checkout@v4
+      - name: La etiqueta es la versión
+        if: startsWith(github.ref, 'refs/tags/')
+        run: '[ "v$(cat VERSION)" = "$GITHUB_REF_NAME" ]'
+      - uses: actions/checkout@v4
+        with:
+          repository: FreeMEM/pacto
+          ref: ${{ env.PACTO }}
+          path: pacto-lenguaje
+      - uses: dtolnay/rust-toolchain@stable
+      - name: El compilador de Pacto
+        run: |
+          cargo build --release --manifest-path pacto-lenguaje/compilador/Cargo.toml
+          echo "PACTO=$PWD/pacto-lenguaje/compilador/target/release/pacto" >> "$GITHUB_ENV"
+      - run: ./construir.sh
+      - run: empaquetar/deb.sh
+      - name: Se instala, encuentra sus bibliotecas y se queda abierto
+        run: |
+          apt-get install -y ./salida/*.deb
+          if ldd /usr/lib/retinotik/retinotik | grep 'not found'; then exit 1; fi
+          sale=0; SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 5 retinotik || sale=$?
+          [ $sale = 124 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: salida/*.deb
+          if-no-files-found: error
+
+  arch:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Lo que hace falta
+        run: pacman -Syu --noconfirm --needed base-devel clang git sdl3 ffmpeg libass sqlite freetype2 fontconfig systemd
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: FreeMEM/pacto
+          ref: ${{ env.PACTO }}
+          path: pacto-lenguaje
+      - uses: dtolnay/rust-toolchain@stable
+      - name: El compilador de Pacto
+        run: |
+          cargo build --release --manifest-path pacto-lenguaje/compilador/Cargo.toml
+          echo "PACTO=$PWD/pacto-lenguaje/compilador/target/release/pacto" >> "$GITHUB_ENV"
+      - run: ./construir.sh
+      - name: makepkg
+        run: |
+          useradd -m constructor
+          chown -R constructor .
+          su constructor -c 'cd empaquetar && makepkg -f -d'
+      - name: Se instala, encuentra sus bibliotecas y se queda abierto
+        run: |
+          pacman -U --noconfirm empaquetar/*.pkg.tar.zst
+          if ldd /usr/lib/retinotik/retinotik | grep 'not found'; then exit 1; fi
+          sale=0; SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy timeout 5 retinotik || sale=$?
+          [ $sale = 124 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: empaquetar/*.pkg.tar.zst
+          if-no-files-found: error
+
+  publicar:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [deb, arch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: paquetes
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd paquetes
+          sha256sum *.deb *.pkg.tar.zst > SHA256SUMS
+          cat > notas.md <<'NOTAS'
+          ## Instalar
+
+          - **Arch, CachyOS, Manjaro:** `sudo pacman -U ./retinotik-*.pkg.tar.zst`
+          - **Debian 13, Ubuntu 25.04 o posteriores:** `sudo apt install ./retinotik_*.deb`
+
+          Se abre desde el menú o con `retinotik CARPETA`.
+          NOTAS
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "Retinotik ${GITHUB_REF_NAME#v}" \
+            --notes-file notas.md --generate-notes *.deb *.pkg.tar.zst SHA256SUMS

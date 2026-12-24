@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Retinotik
+Comment=Reproductor de vídeo escrito en Pacto
+Exec=retinotik
+Icon=retinotik
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=video;película;subtítulos;
+StartupWMClass=retinotik

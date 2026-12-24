@@ -1,10 +1,10 @@
-module medios.pruebas.sala level 1
+module pruebas.sala level 1
 
 use bibliotecas.sdl
 use bibliotecas.sdl.{Evento, Tecla}
-use medios.ventana.lienzo
-use medios.ventana.estilo
-use medios.ventana.sala
+use ventana.lienzo
+use ventana.estilo
+use ventana.sala
 
 // Maneja el reproductor de vídeo sin persona delante. Cada línea que se teclea es una orden: "foto nombre", "espera ms",
 // "raton x y", "clic x y", "doble x y", "intro", "escape", "espacio", "derecha", "ayuda" (F1) o "tecla x"; "tamano an al" cambia la ventana y empieza a contar

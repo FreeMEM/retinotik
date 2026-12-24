@@ -1,8 +1,8 @@
-module medios.pruebas.rotulos level 1
+module pruebas.rotulos level 1
 
-use medios.ventana.lienzo
-use medios.video.letras
-use medios.video.vobsub
+use ventana.lienzo
+use video.letras
+use video.vobsub
 
 // Pinta subtítulos de DVD sueltos sin ningún vídeo detrás. La primera línea es el nombre, sin extensión; cada una de las
 // demás, un momento en milisegundos, y deja una foto con ese nombre en la que cada punto del DVD ocupa al menos dos.

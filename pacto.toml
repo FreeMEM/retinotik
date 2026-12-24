@@ -1,0 +1,41 @@
+# Las bibliotecas de C que usa Retinotik.
+
+[biblioteca.sqlite3]
+nivel = "c"
+pkg-config = "sqlite3"
+version = "3.37"
+cabecera = "sqlite3.h"
+trozos = ["bibliotecas/sqlite_puente.c"]
+motivo = "Base de datos en un fichero. No hay ninguna en Pacto ni en Rust puro igual de probada."
+
+[biblioteca.sdl3]
+nivel = "c"
+pkg-config = "sdl3"
+version = "3.2"
+cabecera = "SDL3/SDL.h"
+trozos = ["bibliotecas/sdl_puente.c"]
+motivo = "Ventana, teclado y sonido en Linux, Windows y macOS. Hablar con cada sistema a mano sería escribir SDL otra vez."
+
+[biblioteca.freetype2]
+nivel = "c"
+pkg-config = "freetype2 fontconfig"
+version = "2.10"
+cabecera = "ft2build.h"
+trozos = ["bibliotecas/letras_puente.c"]
+motivo = "Dibujar letras bien es años de trabajo; FreeType es la que usa todo Linux, y Fontconfig encuentra los tipos instalados."
+
+[biblioteca.ffmpeg]
+nivel = "c"
+pkg-config = ["libavformat", "libavcodec", "libavfilter", "libswscale", "libswresample", "libavutil", "libass"]
+version = "0.17"
+cabecera = "libavformat/avformat.h"
+trozos = ["bibliotecas/video_puente.c"]
+motivo = "Los formatos de vídeo son cientos y cada uno es años de trabajo; FFmpeg los abre todos, y libass dibuja los subtítulos como nadie."
+
+[biblioteca.systemd]
+nivel = "c"
+pkg-config = "libsystemd"
+version = "239"
+cabecera = "systemd/sd-bus.h"
+trozos = ["bibliotecas/mando_puente.c"]
+motivo = "Hablar con el escritorio por D-Bus: teclas multimedia, auriculares y la barra. sd-bus ya está en casi todos los Linux."

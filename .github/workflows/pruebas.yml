@@ -1,0 +1,37 @@
+# Cada cambio pasa el comprobador de Pacto y se construye.
+name: Pruebas
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # El commit de Pacto con el que se construye.
+  PACTO: fcfb278287ad199ec92d66fd87fb69e4dc17265c
+
+jobs:
+  construir:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Lo que hace falta
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential clang curl ca-certificates git pkg-config libsdl3-dev libavformat-dev libavcodec-dev libavfilter-dev libswscale-dev libswresample-dev libavutil-dev libass-dev libsqlite3-dev libfreetype-dev libfontconfig-dev libsystemd-dev
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: FreeMEM/pacto
+          ref: ${{ env.PACTO }}
+          path: pacto-lenguaje
+      - uses: dtolnay/rust-toolchain@stable
+      - name: El compilador de Pacto
+        run: |
+          cargo build --release --manifest-path pacto-lenguaje/compilador/Cargo.toml
+          echo "PACTO=$PWD/pacto-lenguaje/compilador/target/release/pacto" >> "$GITHUB_ENV"
+      - run: ./comprobar.sh
+      - run: ./construir.sh

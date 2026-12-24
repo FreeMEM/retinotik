@@ -104,7 +104,18 @@ int32_t pacto_sdl_evento(PactoVentana *v, int32_t ms, int32_t *d) {
         d[0] = (int32_t)e.motion.x; d[1] = (int32_t)e.motion.y;
         return 4;
     case SDL_EVENT_MOUSE_WHEEL:
-        d[0] = (int32_t)e.wheel.mouse_x; d[1] = (int32_t)e.wheel.mouse_y; d[2] = e.wheel.integer_y;
+        d[0] = (int32_t)e.wheel.mouse_x; d[1] = (int32_t)e.wheel.mouse_y;
+#if SDL_VERSION_ATLEAST(3, 2, 12)
+        d[2] = e.wheel.integer_y;
+#else
+        {
+            // Los paneles táctiles mandan trozos de vuelta: se juntan hasta tener una entera.
+            static float resto;
+            resto += e.wheel.y;
+            d[2] = (int32_t)resto;
+            resto -= (float)d[2];
+        }
+#endif
         return 5;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         return 6;

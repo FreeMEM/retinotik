@@ -1,0 +1,26 @@
+module comun.carpetas level 1
+
+/// El nombre del fichero, sin sus carpetas ni su extensión.
+pub fn ultimo(ruta: ref Text) -> Text effects { alloc } {
+    let mut u = "";
+    for t in ruta.split("/") { u = t.copy(); }
+    let partes = u.split(".");
+    if partes.len() < 2 { return u.copy(); }
+    let mut sin = "";
+    for i in 0..partes.len() - 1 { sin = if i == 0 { partes[0].copy() } else { sin + "." + partes[i] }; }
+    sin
+}
+
+/// Las rutas de todos los ficheros de una carpeta y de las que tiene dentro.
+pub fn recorre(leer: ref Key[FsRead]) -> List[Text] effects { alloc, fs.read } {
+    let mut faltan: List[Text] = [""];
+    let mut hay: List[Text] = [];
+    while faltan.len() > 0 {
+        let carpeta = faltan.pop().unwrap_or("");
+        match leer.list(if carpeta == "" { "." } else { carpeta.copy() }) {
+            Err(_) => { if carpeta != "" { hay.push(carpeta); } },
+            Ok(l) => { for n in l { faltan.push(if carpeta == "" { n.copy() } else { carpeta + "/" + n }); } },
+        }
+    }
+    hay
+}

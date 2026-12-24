@@ -1,4 +1,4 @@
-module medios.llano level 1
+module comun.llano level 1
 
 // Textos para buscar y para ordenar como lo haría una persona.
 

@@ -1,4 +1,4 @@
-module medios.video.letras level 1
+module video.letras level 1
 
 // Los subtítulos sueltos vienen en varias codificaciones: UTF-8, UTF-16 o la de Windows de siempre. Aquí se pasan a UTF-8.
 

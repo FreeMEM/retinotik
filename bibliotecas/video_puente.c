@@ -801,7 +801,7 @@ static int giro_de(AVStream *s) {
 }
 
 static bool es_hdr(const AVFrame *c) {
-#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(8, 3, 100)
+#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(9, 0, 0)
     return c->color_trc == AVCOL_TRC_SMPTE2084 || c->color_trc == AVCOL_TRC_ARIB_STD_B67;
 #else
     (void)c;
@@ -834,7 +834,7 @@ int32_t pacto_video_hdr(PactoVideo *v) {
 // Los colores de pantalla de 65 por 65 por 65 colores del HDR: primero cambia U, luego Y y al final V. El rojo, el verde y el
 // azul van en un solo número, cada uno con 21 bits de sitio y un valor de 0 a 4080: así se mezclan los tres con una cuenta.
 bool pacto_video_tabla(PactoVideo *v, uint64_t *tabla, uint64_t n) {
-#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(8, 3, 100)
+#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(9, 0, 0)
     if (!v->visto || !es_hdr(v->visto) || n < 65 * 65 * 65) return false;
     Tono t = tono_de(v->visto);
     AVFrame *a = av_frame_alloc(), *b = av_frame_alloc();
@@ -880,7 +880,7 @@ bool pacto_video_tabla(PactoVideo *v, uint64_t *tabla, uint64_t n) {
 
 // Pasa un cuadro a an por al píxeles.
 static bool convierte(PactoVideo *v, AVFrame *c, uint32_t *px, int32_t paso, int32_t an, int32_t al) {
-#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(8, 3, 100)
+#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(9, 0, 0)
     // Esta manera reparte el trabajo entre núcleos y pasa el HDR a los colores de una pantalla normal.
     if (!v->sws) {
         v->sws = sws_alloc_context();

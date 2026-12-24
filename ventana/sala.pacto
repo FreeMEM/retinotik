@@ -1,4 +1,4 @@
-module medios.ventana.sala level 1
+module ventana.sala level 1
 
 use bibliotecas.sdl
 use bibliotecas.mando.{Orden, Pieza, Estado}
@@ -6,20 +6,20 @@ use bibliotecas.sdl.{Evento, Tecla, Sonido, Ventana}
 use bibliotecas.video
 use bibliotecas.video.{Pista, Clase, Capitulo, Video}
 use bibliotecas.sqlite.{Db, Fallo}
-use medios.ventana.lienzo
-use medios.ventana.lienzo.{Lienzo}
-use medios.ventana.estilo
-use medios.ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, blanco, mayor, menor, cerca, reloj}
-use medios.video.cine
-use medios.video.cine.{Cine}
-use medios.video.letras
-use medios.video.noche
-use medios.video.tono
-use medios.video.tono.{Tono}
-use medios.video.vobsub
-use medios.video.vobsub.{Vobsub}
-use medios.video.vistos
-use medios.video.vistos.{Ficha}
+use ventana.lienzo
+use ventana.lienzo.{Lienzo}
+use ventana.estilo
+use ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, ambar, blanco, mayor, menor, cerca, reloj}
+use video.cine
+use video.cine.{Cine}
+use video.letras
+use video.noche
+use video.tono
+use video.tono.{Tono}
+use video.vobsub
+use video.vobsub.{Vobsub}
+use video.vistos
+use video.vistos.{Ficha}
 
 // La ventana del reproductor de vídeo: la lista de la carpeta y, encima de la imagen, los mandos, que se quitan solos.
 

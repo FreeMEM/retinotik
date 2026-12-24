@@ -1,4 +1,4 @@
-module medios.bytes level 1
+module comun.bytes level 1
 
 // Leer ficheros binarios sin pasarse nunca del final: lo que falta vale cero. Un fichero roto no para el programa.
 

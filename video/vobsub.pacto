@@ -1,8 +1,8 @@
-module medios.video.vobsub level 1
+module video.vobsub level 1
 
-use medios.bytes
-use medios.ventana.lienzo
-use medios.ventana.lienzo.{Lienzo}
+use comun.bytes
+use ventana.lienzo
+use ventana.lienzo.{Lienzo}
 
 // Los subtítulos de DVD sueltos (VobSub). El `.idx` es un texto que dice cuándo sale cada rótulo y en qué sitio del `.sub`
 // está; el `.sub` lleva los rótulos dibujados, con cuatro colores, metidos en los paquetes del DVD.

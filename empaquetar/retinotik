@@ -1,0 +1,21 @@
+#!/bin/sh
+# retinotik [CARPETA]: abre Retinotik con la carpeta de los vídeos, y se acuerda de ella para la próxima vez.
+# Sin carpeta, la última; y la primera vez, tu carpeta de vídeos.
+guarda="${XDG_CONFIG_HOME:-$HOME/.config}/retinotik/carpeta"
+if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+    echo "uso: retinotik [CARPETA]"
+    exit 0
+fi
+if [ -n "$1" ]; then
+    carpeta=$(cd "$1" 2>/dev/null && pwd) || { echo "retinotik: no existe la carpeta $1" >&2; exit 1; }
+    mkdir -p "$(dirname "$guarda")" && printf '%s\n' "$carpeta" > "$guarda"
+elif [ -f "$guarda" ] && carpeta=$(cat "$guarda") && [ -d "$carpeta" ]; then
+    :
+else
+    dirs="${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs"
+    [ -f "$dirs" ] && . "$dirs"
+    carpeta="${XDG_VIDEOS_DIR:-$HOME/Vídeos}"
+    mkdir -p "$carpeta" || exit 1
+fi
+aqui=$(dirname "$(readlink -f "$0")")
+exec "$aqui/../lib/retinotik/retinotik" --root "$carpeta"

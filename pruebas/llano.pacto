@@ -1,6 +1,6 @@
-module medios.pruebas.llano level 1
+module pruebas.llano level 1
 
-use medios.llano
+use comun.llano
 
 // Escribe cada línea sin tildes y su clave de orden, hasta la primera vacía.
 

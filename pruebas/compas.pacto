@@ -1,8 +1,8 @@
-module medios.pruebas.compas level 1
+module pruebas.compas level 1
 
 use bibliotecas.sdl
 use bibliotecas.video
-use medios.video.cine
+use video.cine
 
 // Mide si la imagen y el sonido van a la par. Pone un vídeo que da un destello blanco a la vez que un pitido y escribe
 // en qué milisegundo se enseña cada destello. Con SDL_AUDIODRIVER=disk el sonido va a un fichero, y ahí se ve cuándo

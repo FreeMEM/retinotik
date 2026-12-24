@@ -1,10 +1,10 @@
-module medios.reproductor_video level 1
+module retinotik level 1
 
 use bibliotecas.mando
 use bibliotecas.sdl
-use medios.ventana.lienzo
-use medios.ventana.estilo
-use medios.ventana.sala
+use ventana.lienzo
+use ventana.estilo
+use ventana.sala
 
 // El reproductor de vídeo. Se lanza con la carpeta de los vídeos: --root ~/Vídeos
 //
@@ -16,14 +16,14 @@ use medios.ventana.sala
 
 fn main(leer: Key[FsRead], escribir: Key[FsWrite], tiempo: Key[Clock]) -> Result[(), Text] effects { extern, alloc, clock.read, fs.read, fs.write, par } {
     let db = sala.abre_vistos(ref leer, ref escribir)?;
-    let v = sdl.abrir_ventana(ref "Vídeo", 1280, 720)?;
+    let v = sdl.abrir_ventana(ref "Retinotik", 1280, 720)?;
     let s = sdl.abrir_sonido(48000, 2)?;
     let mut t = estilo.abre_letras()?;
     let mut a = sala.nueva(ref leer, ref db);
     let _v = sdl.volumen(ref s, a.volumen * a.volumen);
     let mut l = lienzo.nuevo(1280, 720);
     // Sin escritorio que escuche, se queda vacío.
-    let escritorio = mando.abrir(ref "reproductor_video", ref "Vídeo");
+    let escritorio = mando.abrir(ref "retinotik", ref "Retinotik");
     let mut contado: U64 = 0;
     let mut vela = false;
     let mut se_veia = true;

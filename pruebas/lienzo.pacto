@@ -1,7 +1,7 @@
-module medios.pruebas.lienzo level 1
+module pruebas.lienzo level 1
 
 use bibliotecas.letras
-use medios.ventana.lienzo
+use ventana.lienzo
 
 // Pinta una muestra del lienzo en lienzo.bmp, para mirarla.
 

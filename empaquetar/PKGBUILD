@@ -1,0 +1,14 @@
+# El paquete de pacman, con lo ya construido en la carpeta de arriba. Se hace con: cd empaquetar && makepkg -f -d
+pkgname=retinotik
+pkgver=$(cat ../VERSION)
+pkgrel=1
+pkgdesc="Reproductor de vídeo escrito en Pacto"
+arch=('x86_64')
+url="https://github.com/FreeMEM/retinotik"
+license=('MIT OR Apache-2.0')
+depends=('sdl3' 'ffmpeg' 'libass' 'sqlite' 'freetype2' 'fontconfig' 'systemd-libs')
+options=('!debug')
+
+package() {
+    "$startdir/instalar.sh" "$pkgdir"
+}

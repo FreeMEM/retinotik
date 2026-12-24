@@ -1,4 +1,4 @@
-module medios.video.estira level 1
+module video.estira level 1
 
 // Cambia la velocidad del sonido sin cambiar su tono: lo parte en trozos, se salta (o repite) parte de cada uno y los une
 // donde más se parecen.

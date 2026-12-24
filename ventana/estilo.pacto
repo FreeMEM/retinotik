@@ -1,9 +1,9 @@
-module medios.ventana.estilo level 1
+module ventana.estilo level 1
 
 use bibliotecas.letras
 use bibliotecas.letras.{Tipo}
-use medios.ventana.lienzo
-use medios.ventana.lienzo.{Lienzo}
+use ventana.lienzo
+use ventana.lienzo.{Lienzo}
 
 // Lo que comparten las ventanas de los reproductores: colores, letras y botones.
 
