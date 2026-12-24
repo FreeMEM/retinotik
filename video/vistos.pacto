@@ -1,5 +1,6 @@
 module medios.video.vistos level 1
 
+use medios.llano
 use medios.musica.coleccion
 use bibliotecas.sqlite
 use bibliotecas.sqlite.{Dato, Db, Fallo}
@@ -122,12 +123,13 @@ pub fn subtitulos_de(ficheros: ref List[Text], ruta: ref Text) -> List[Text] eff
 /// Los vídeos de esos ficheros, en el orden de su ruta, con todas las palabras de `busca`.
 pub fn lista(db: ref Db, ficheros: ref List[Text], busca: ref Text) -> Result[List[Ficha], Fallo] effects { extern, alloc, fs.read, fs.write } {
     let mut l: List[Ficha] = [];
-    let palabras = busca.split(" ");
+    let buscado = llano.llano(ref busca);
+    let palabras = buscado.split(" ");
     for r in ficheros {
         if es_video(ref r) {
-            let grande = r.to_upper();
+            let grande = llano.llano(ref r);
             let mut vale = true;
-            for p in palabras { if not grande.contains(p.to_upper()) { vale = false; } }
+            for p in palabras { if not grande.contains(p) { vale = false; } }
             if vale {
                 let v = [Dato.Texto(r.copy())];
                 let mut segundo: U64 = 0;
@@ -146,27 +148,74 @@ pub fn lista(db: ref Db, ficheros: ref List[Text], busca: ref Text) -> Result[Li
     Ok(l)
 }
 
+/// Los últimos vídeos que se dejaron a medias, como mucho `n`, el más reciente primero. Solo los que siguen en la lista.
+pub fn a_medias(db: ref Db, l: ref List[Ficha], n: U64) -> Result[List[Ficha], Fallo] effects { extern, alloc, fs.read, fs.write } {
+    let mut sale: List[Ficha] = [];
+    let nada: List[Dato] = [];
+    // Cada vez que se apunta un vídeo, su fila se escribe de nuevo al final.
+    for f in sqlite.consultar(ref db, ref "select ruta from vistos where segundo > 30 and dura > 0 order by rowid desc limit 50", ref nada)? {
+        match f[0] {
+            Dato.Texto(t) => {
+                for x in l {
+                    if x.ruta == t and sale.len() < n {
+                        sale.push(Ficha { ruta: x.ruta.copy(), nombre: x.nombre.copy(), carpeta: x.carpeta.copy(), segundo: x.segundo, dura: x.dura });
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+    Ok(sale)
+}
+
+/// El nombre de un vídeo, sin su carpeta ni su extensión.
+pub fn nombre_de(ruta: ref Text) -> Text effects { alloc } { coleccion.ultimo(ref ruta) }
+
+/// Por qué segundo se quedó un vídeo; 0 si no se ha visto.
+pub fn por_donde(db: ref Db, ruta: ref Text) -> U64 effects { extern, alloc, fs.read, fs.write } {
+    let v = [Dato.Texto(ruta.copy())];
+    match sqlite.consultar(ref db, ref "select segundo from vistos where ruta = ?", ref v) {
+        Ok(l) => if l.len() == 0 { 0 } else { match l[0][0] { Dato.Entero(n) => if n > 0 { n } else { 0 }, _ => 0, } },
+        Err(_) => 0,
+    }
+}
+
+/// El vídeo de al lado de `ruta`, o "" si no hay. Con `de_su_carpeta`, no sale de ella.
+pub fn vecino(ficheros: ref List[Text], ruta: ref Text, adelante: Bool, de_su_carpeta: Bool) -> Text effects { alloc } {
+    let suya = carpeta_de(ref ruta);
+    let mut antes = "";
+    let mut pasado = false;
+    for f in ficheros {
+        if es_video(ref f) and (not de_su_carpeta or carpeta_de(ref f) == suya) {
+            if adelante and pasado { let r = f.copy(); return r; }
+            if f == ruta { pasado = true; if not adelante { let r = antes.copy(); return r; } }
+            antes = f.copy();
+        }
+    }
+    ""
+}
+
 /// Apunta por dónde va un vídeo.
 pub fn apunta(db: ref Db, ruta: ref Text, segundo: U64, dura: U64) -> Result[(), Fallo] effects { extern, alloc, fs.read, fs.write } {
     let v = [Dato.Texto(ruta.copy()), Dato.Entero(segundo), Dato.Entero(dura)];
     sqlite.ejecutar(ref db, ref "insert or replace into vistos values (?, ?, ?)", ref v)
 }
 
-/// Los ficheros de la carpeta, ordenados.
+/// Los ficheros de la carpeta, ordenados: el capítulo 2 antes que el 10.
 pub fn ficheros(leer: ref Key[FsRead], db: ref Db) -> Result[List[Text], Fallo] effects { extern, alloc, fs.read, fs.write } {
     let nada: List[Dato] = [];
-    sqlite.ejecutar(ref db, ref "create temp table if not exists ahora (ruta text primary key)", ref nada)?;
+    sqlite.ejecutar(ref db, ref "create temp table if not exists ahora (ruta text primary key, orden text not null)", ref nada)?;
     sqlite.ejecutar(ref db, ref "delete from ahora", ref nada)?;
     sqlite.ejecutar(ref db, ref "begin", ref nada)?;
     for r in coleccion.recorre(ref leer) {
         if es_video(ref r) or es_subtitulo(ref r) {
-            let v = [Dato.Texto(r.copy())];
-            sqlite.ejecutar(ref db, ref "insert or ignore into ahora values (?)", ref v)?;
+            let v = [Dato.Texto(r.copy()), Dato.Texto(llano.orden(ref r))];
+            sqlite.ejecutar(ref db, ref "insert or ignore into ahora values (?, ?)", ref v)?;
         }
     }
     sqlite.ejecutar(ref db, ref "commit", ref nada)?;
     let mut l: List[Text] = [];
-    for f in sqlite.consultar(ref db, ref "select ruta from ahora order by ruta collate nocase", ref nada)? {
+    for f in sqlite.consultar(ref db, ref "select ruta from ahora order by orden, ruta", ref nada)? {
         match f[0] { Dato.Texto(t) => { l.push(t.copy()); }, _ => {}, }
     }
     Ok(l)

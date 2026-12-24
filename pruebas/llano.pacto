@@ -1,0 +1,13 @@
+module medios.pruebas.llano level 1
+
+use medios.llano
+
+// Escribe cada línea sin tildes y su clave de orden, hasta la primera vacía.
+
+fn main(c: Key[Console]) effects { console.print, console.read, alloc } {
+    let mut sigue = true;
+    while sigue {
+        let t = c.read_line().unwrap_or("");
+        if t == "" { sigue = false; } else { c.print(llano.llano(ref t) + " | " + llano.orden(ref t)); }
+    }
+}

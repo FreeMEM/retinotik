@@ -1,0 +1,49 @@
+module medios.llano level 1
+
+// Textos para buscar y para ordenar como lo haría una persona.
+
+/// En mayúsculas y sin tildes: "Capítulo" y "capitulo" quedan igual.
+pub fn llano(t: ref Text) -> Text effects { alloc } {
+    let grande = t.to_upper();
+    let b = grande.bytes();
+    let mut l: List[U8] = [];
+    // De la À a la Ý, quitándoles lo de encima. Con un cero, se quedan como están.
+    let base = [65, 65, 65, 65, 65, 65, 0, 67, 69, 69, 69, 69, 73, 73, 73, 73, 0, 78, 79, 79, 79, 79, 79, 0, 0, 85, 85, 85, 85, 89];
+    let mut i: U64 = 0;
+    while i < b.len() {
+        let sigue = if i + 1 < b.len() { b[i + 1] } else { 0 };
+        let k: U64 = if sigue >= 128 { sigue - 128 } else { 99 };
+        if b[i] == 195 and k < 30 and base[if k < 30 { k } else { 0 }] != 0 {
+            l.push(base[k]);
+            i += 2;
+        } else {
+            // Las tildes sueltas, que van detrás de su letra: así escribe los nombres macOS.
+            if b[i] == 204 or b[i] == 205 and sigue < 176 { i += 2; } else { l.push(b[i]); i += 1; }
+        }
+    }
+    match l.utf8() { Some(x) => x, None => grande, }
+}
+
+/// Un texto que, comparado letra a letra, ordena las rutas con sus números por lo que valen: el 2 antes que el 10.
+pub fn orden(ruta: ref Text) -> Text effects { alloc } {
+    let t = llano(ref ruta);
+    let b = t.bytes();
+    let mut l: List[U8] = [];
+    let mut i: U64 = 0;
+    while i < b.len() {
+        if b[i] >= 48 and b[i] <= 57 {
+            let mut fin = i;
+            while fin < b.len() and b[if fin < b.len() { fin } else { 0 }] >= 48 and b[if fin < b.len() { fin } else { 0 }] <= 57 { fin += 1; }
+            while i + 1 < fin and b[i] == 48 { i += 1; }
+            // Delante, cuántas cifras tiene: con más, es mayor.
+            let cifras = if fin - i > 77 { 77 } else { fin - i };
+            l.push(48 + cifras);
+            while i < fin { l.push(b[i]); i += 1; }
+        } else {
+            // Lo de dentro de una carpeta va antes que la carpeta de al lado, "Serie 2".
+            l.push(if b[i] == 47 { 1 } else { b[i] });
+            i += 1;
+        }
+    }
+    match l.utf8() { Some(x) => x, None => t, }
+}
