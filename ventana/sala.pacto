@@ -13,6 +13,8 @@ use medios.video.cine
 use medios.video.cine.{Cine}
 use medios.video.letras
 use medios.video.noche
+use medios.video.tono
+use medios.video.tono.{Tono}
 use medios.video.vobsub
 use medios.video.vobsub.{Vobsub}
 use medios.video.vistos
@@ -53,6 +55,8 @@ pub type Sala {
     letra: F64,
     /// Cómo llena la ventana: 0 entero, 1 sin bandas, 2 estirado, 3 como si fuera 16:9 y 4 como si fuera 4:3.
     forma: U64,
+    /// El brillo, el contraste y el color.
+    tono: Tono,
     /// Los segundos que se atrasan los subtítulos.
     retraso: F64,
     /// El trozo que se repite: empieza y acaba. Menos de cero, sin poner.
@@ -113,7 +117,7 @@ pub fn abre_vistos(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[
 pub fn nueva(leer: ref Key[FsRead], db: ref Db) -> Sala effects { extern, alloc, fs.read, fs.write } {
     let mut a = Sala {
         ficheros: [], fichas: [], busca: "", elegida: 0, primera: 0, con_lista: true, cine: [], ruta: "", pistas: [], capitulos: [], subtitulos: [],
-        subtitulo: -1, vobsub: [], pintado: 0, pinto_mandos: false, pinto_aviso: false, volumen: 0.85, mudo: false, noche: false, completa: false, raton_x: 0, raton_y: 0, mandos: 0, aviso: "", aviso_hasta: 0, arrastra: 0, letra: 1.0, forma: 0, retraso: 0.0, trozo_a: -1.0, trozo_b: -1.0, ayuda: false,
+        subtitulo: -1, vobsub: [], pintado: 0, pinto_mandos: false, pinto_aviso: false, volumen: 0.85, mudo: false, noche: false, completa: false, raton_x: 0, raton_y: 0, mandos: 0, aviso: "", aviso_hasta: 0, arrastra: 0, letra: 1.0, forma: 0, tono: tono.normal(), retraso: 0.0, trozo_a: -1.0, trozo_b: -1.0, ayuda: false,
         apuntado: 0, mini: [], mini_t: -1.0, mini_llega: false, sucia: true, acaba: false,
     };
     match vistos.ficheros(ref leer, ref db) {
@@ -166,6 +170,8 @@ pub fn abre(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: re
             a.retraso = vistos.ajuste(ref db, ref clave, 0).to_f64() / 10.0;
             let forma: I64 = vistos.elegido(ref db, ref ruta, ref "forma").parse_int().unwrap_or(0);
             a.forma = if forma >= 0 and forma < 5 { forma } else { 0 };
+            let ajuste = vistos.elegido(ref db, ref ruta, ref "tono");
+            tono.lee(mut a.tono, ref ajuste);
             let mut titulo = video.titulo(ref x);
             let mut desde: U64 = 0;
             for f in a.fichas { if f.ruta == ruta { desde = f.segundo; if titulo == "" { titulo = f.nombre.copy(); } } }
@@ -454,7 +460,7 @@ pub fn que_hay(a: ref Sala) -> Text effects { alloc } {
     t = t + ", subtítulos " + (if a.subtitulo < 0 { "no" } else { if a.subtitulo < np { nombre_pista(ref a.pistas[a.subtitulo]) } else { a.subtitulos[a.subtitulo - np].copy() } });
     for v in a.vobsub { t = t + " " + vobsub.idioma(ref v); }
     t + ", volumen " + (a.volumen * 100.0 + 0.5).to_i64().to_text() + ", letra " + (a.letra * 100.0 + 0.5).to_i64().to_text()
-        + ", " + nombre_forma(a.forma) + ", retraso " + a.retraso.to_text() + ", trozo " + a.trozo_a.to_text() + " " + a.trozo_b.to_text() + (if a.noche { ", modo noche" } else { "" })
+        + ", " + nombre_forma(a.forma) + ", retraso " + a.retraso.to_text() + ", trozo " + a.trozo_a.to_text() + " " + a.trozo_b.to_text() + (if a.noche { ", modo noche" } else { "" }) + (if tono.intacto(ref a.tono) { "" } else { ", tono " + tono.escribe(ref a.tono) })
 }
 
 fn pon_volumen(a: mut Sala, s: ref Sonido, v: F32) effects { extern, alloc, clock.read } {
@@ -508,6 +514,7 @@ fn captura(a: mut Sala, escribir: ref Key[FsWrite]) effects { extern, alloc, clo
     let mut l = lienzo.nuevo(an, al);
     quita_bandas(ref a.cine[0], 0, 0);
     let _p = video.pinta(mut a.cine[0].v, mut l.px, an, al, 0, 0, an, al);
+    tono.aplica(ref a.tono, mut l.px, an, 0, 0, an, al);
     let dicho = a.cine[0].t - a.retraso;
     video.subtitula(ref a.cine[0].v, mut l.px, an, al, 0, 0, an, al, dicho, a.letra);
     if a.vobsub.len() > 0 { vobsub.pinta(mut a.vobsub[0], mut l, 0, 0, an, al, al, dicho); }
@@ -682,7 +689,7 @@ pub fn pinta(l: mut Lienzo, t: mut Letras, a: mut Sala) effects { extern, alloc,
         lienzo.caja(mut l, 0, h[1] + h[3], an, al - h[1] - h[3], 4278190080);
         lienzo.caja(mut l, 0, h[1], h[0], h[3], 4278190080);
         lienzo.caja(mut l, h[0] + h[2], h[1], an - h[0] - h[2], h[3], 4278190080);
-        if not video.pinta(mut a.cine[0].v, mut l.px, an, al, h[0], h[1], h[2], h[3]) { lienzo.caja(mut l, h[0], h[1], h[2], h[3], 4278190080); }
+        if not video.pinta(mut a.cine[0].v, mut l.px, an, al, h[0], h[1], h[2], h[3]) { lienzo.caja(mut l, h[0], h[1], h[2], h[3], 4278190080); } else { retoca(ref a.tono, mut l, h[0], h[1], h[2], h[3]); }
         // Con los mandos a la vista, los subtítulos suben para no quedar debajo.
         let libre = barra_y(al) - 14 - h[1];
         let alto = if con_mandos(ref a, ahora) and h[3] > libre and libre > 60 { libre } else { h[3] };
@@ -711,6 +718,7 @@ fn pinta_ayuda(l: mut Lienzo, t: mut Letras) effects { extern, alloc } {
     let teclas = [
         "Espacio", "parar o seguir", "Izquierda", "5 segundos atrás; con Mayús, 60", "Derecha", "y adelante", "Arriba Abajo", "volumen", "AvPág RePág", "capítulos",
         ". ,", "un cuadro adelante o atrás", "+ - 0", "velocidad", "b", "repetir un trozo", "z", "forma de la imagen", "f", "pantalla completa",
+        "1 2", "contraste; con 7, todo normal", "3 4", "brillo", "5 6", "color",
         "a", "sonido", "s", "subtítulos", "t", "tamaño de la letra", "j k", "adelantar o atrasar subtítulos", "g h", "ajustar imagen y sonido",
         "m", "callar", "d", "modo noche: voces altas, golpes bajos", "c", "guardar una foto", "n p", "vídeo siguiente o anterior", "l", "la lista", "Control Q", "salir",
     ];
@@ -859,6 +867,7 @@ fn pulsa(a: mut Sala, k: Tecla, mayus: Bool, leer: ref Key[FsRead], escribir: re
             if c == "k" { retrasa(mut a, ref db, 0.1); }
             if c == "z" { otra_forma(mut a, ref db); }
             if c == "b" { marca_trozo(mut a); }
+            if ["1", "2", "3", "4", "5", "6", "7"].contains(c) { ajusta(mut a, ref db, ref c); }
             if c == "d" { modo_noche(mut a, ref db); }
             if c == "g" or c == "h" { atrasa(mut a, if c == "g" { -0.05 } else { 0.05 }); }
             if c == "t" { a.letra = if a.letra > 1.9 { 0.7 } else { a.letra + 0.15 }; a.sucia = true; }
@@ -876,6 +885,32 @@ fn retrasa(a: mut Sala, db: ref Db, cuanto: F64) effects { extern, alloc, clock.
     let clave = "retraso " + a.ruta;
     vistos.pon_ajuste(ref db, ref clave, decimas);
     di(mut a, if decimas == 0 { "Subtítulos a su hora" } else { "Subtítulos " + (if decimas < 0 { "adelantados " } else { "atrasados " }) + a.retraso.abs().to_text() + " s" });
+}
+
+/// Los colores de la imagen, si se han tocado. Si la caja se sale por arriba o por los lados, solo lo que se ve.
+fn retoca(t: ref Tono, l: mut Lienzo, x: I32, y: I32, an: I32, al: I32) effects { par } {
+    let x0 = if x < 0 { 0 } else { x };
+    let y0 = if y < 0 { 0 } else { y };
+    let x1 = menor(x + an, l.an);
+    let y1 = menor(y + al, l.al);
+    let lan = l.an;
+    if x1 > x0 and y1 > y0 { tono.aplica(ref t, mut l.px, lan, x0, y0, x1 - x0, y1 - y0); }
+}
+
+/// Cambia el contraste (1 y 2), el brillo (3 y 4) o el color (5 y 6), o lo deja todo normal (7). Lo recuerda para el vídeo y su carpeta.
+fn ajusta(a: mut Sala, db: ref Db, c: ref Text) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    if a.cine.len() == 0 { return (); }
+    let k: I64 = c.parse_int().unwrap_or(7);
+    let paso = if k % 2 == 0 { 1 } else { -1 };
+    let cual = (k + 1) / 2;
+    let b = if k == 7 { 0 } else { a.tono.brillo + (if cual == 2 { paso } else { 0 }) };
+    let n = if k == 7 { 0 } else { a.tono.contraste + (if cual == 1 { paso } else { 0 }) };
+    let v = if k == 7 { 0 } else { a.tono.color + (if cual == 3 { paso } else { 0 }) };
+    tono.pon(mut a.tono, b, n, v);
+    let valor = tono.escribe(ref a.tono);
+    let _e = vistos.elige(ref db, ref a.ruta, ref "tono", ref valor);
+    let queda = if cual == 1 { "Contraste: " + a.tono.contraste.to_text() } else { if cual == 2 { "Brillo: " + a.tono.brillo.to_text() } else { "Color: " + a.tono.color.to_text() } };
+    di(mut a, if k == 7 { "Imagen como viene" } else { queda });
 }
 
 fn nombre_forma(n: U64) -> Text effects { alloc } { ["Imagen entera", "Sin bandas", "Imagen estirada", "Como 16:9", "Como 4:3"][n % 5].copy() }

@@ -1,0 +1,77 @@
+module medios.video.tono level 1
+
+use medios.mates
+
+// El brillo, el contraste y el color de la imagen, cada uno de -10 a 10. En el cero se queda como viene.
+
+pub type Tono {
+    brillo: I64,
+    contraste: I64,
+    color: I64,
+    /// En qué se queda cada uno de los 256 valores de un color, por el brillo y el contraste.
+    tabla: List[U32],
+}
+
+/// Sin tocar nada.
+pub fn normal() -> Tono { Tono { brillo: 0, contraste: 0, color: 0, tabla: [] } }
+
+/// Si deja la imagen como estaba.
+pub fn intacto(t: ref Tono) -> Bool { t.brillo == 0 and t.contraste == 0 and t.color == 0 }
+
+fn cabe(x: I64) -> I64 { if x > 10 { 10 } else { if x < -10 { -10 } else { x } } }
+
+/// Cambia los tres ajustes. Lo que se pase de 10 se queda en 10.
+pub fn pon(t: mut Tono, brillo: I64, contraste: I64, color: I64) effects { alloc } {
+    t.brillo = cabe(brillo);
+    t.contraste = cabe(contraste);
+    t.color = cabe(color);
+    t.tabla = [];
+    // El brillo aclara u oscurece lo de en medio: el negro sigue negro y el blanco, blanco.
+    let curva = mates.dos_a(t.brillo.to_f64() * -0.1);
+    let cuesta = mates.dos_a(t.contraste.to_f64() * 0.08);
+    for i in 0..256 {
+        let mut x = (i.to_f64() / 255.0 - 0.5) * cuesta + 0.5;
+        x = if x <= 0.0 { 0.0 } else { if x >= 1.0 { 1.0 } else { mates.dos_a(mates.log2(x) * curva) } };
+        t.tabla.push(mates.redondea(x * 255.0));
+    }
+}
+
+/// Lee los ajustes de un texto como "2 -1 0". Lo que falte o no sea un número vale cero.
+pub fn lee(t: mut Tono, de: ref Text) effects { alloc } {
+    let p = de.split(" ");
+    let mut n: Array[I64, 3] = [0, 0, 0];
+    for i in 0..3 { if i < p.len() { n[i] = p[i].parse_int().unwrap_or(0); } }
+    pon(mut t, n[0], n[1], n[2]);
+}
+
+/// Los ajustes en un texto, para apuntarlos.
+pub fn escribe(t: ref Tono) -> Text effects { alloc } { t.brillo.to_text() + " " + t.contraste.to_text() + " " + t.color.to_text() }
+
+fn entre(x: I32) -> U32 { if x < 0 { 0 } else { if x > 255 { 255 } else { x } } }
+
+/// Cambia los colores de la caja (x, y, an, al) de un lienzo de `lan` de ancho.
+pub fn aplica(t: ref Tono, px: mut List[U32], lan: I32, x: I32, y: I32, an: I32, al: I32) effects { par } {
+    if intacto(ref t) or t.tabla.len() < 256 or an < 1 or al < 1 or x < 0 or y < 0 or x + an > lan { return (); }
+    let desde: U64 = y * lan + x;
+    let hasta: U64 = (y + al - 1) * lan + x + an;
+    if hasta > px.len() { return (); }
+    let ancho: U64 = an;
+    let linea: U64 = lan;
+    let llena = an == lan;
+    // Cuánto se aparta cada color del gris, en sesentaicuatroavos: a -10 no queda ninguno.
+    let viveza: I32 = 64 + t.color * 32 / 5;
+    let tabla = ref t.tabla;
+    par for i in desde..hasta with mut px {
+        if llena or (i - desde) % linea < ancho {
+            let p = px[i];
+            let r: I32 = tabla[(p >> 16) & 255];
+            let g: I32 = tabla[(p >> 8) & 255];
+            let b: I32 = tabla[p & 255];
+            let gris = (r * 54 + g * 183 + b * 19) >> 8;
+            let r2 = entre(gris + (((r - gris) * viveza + 32) >> 6));
+            let g2 = entre(gris + (((g - gris) * viveza + 32) >> 6));
+            let b2 = entre(gris + (((b - gris) * viveza + 32) >> 6));
+            px[i] = 4278190080 | (r2 << 16) | (g2 << 8) | b2;
+        }
+    }
+}
