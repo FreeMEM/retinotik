@@ -21,6 +21,8 @@ extern "C" lib "ffmpeg" {
     fn pacto_video_sonido(v: ref VideoC, m: mut List[I16], n: U64, t: mut Array[F64, 1]) -> I32;
     fn pacto_video_salta(v: ref VideoC, t: F64) -> Bool effects { alloc, fs.read };
     fn pacto_video_fuera(v: ref VideoC, d: ref List[U8], n: U64) -> Bool effects { alloc };
+    fn pacto_video_arriba(v: ref VideoC, i: I32) -> Bool effects { alloc };
+    fn pacto_video_fuera_arriba(v: ref VideoC, d: ref List[U8], n: U64) -> Bool effects { alloc };
     fn pacto_video_hdr(v: ref VideoC) -> I32;
     fn pacto_video_tabla(v: ref VideoC, tabla: mut List[U64], n: U64) -> Bool effects { alloc };
     fn pacto_video_recorta(v: ref VideoC, an: F64, al: F64);
@@ -136,6 +138,17 @@ pub fn elige_subtitulos(v: ref Video, cual: I32) -> Bool effects { extern, alloc
 pub fn subtitulos_de(v: ref Video, d: ref List[U8]) -> Bool effects { extern, alloc } {
     let n = d.len();
     unsafe "la función lee solo esos n bytes y se queda su propia copia de lo que saca" { pacto_video_fuera(ref v.v, ref d, n) }
+}
+
+/// Pone otros subtítulos a la vez, arriba; -1 los quita. Da false si no son de texto o ya se ven abajo.
+pub fn elige_arriba(v: ref Video, cual: I32) -> Bool effects { extern, alloc } {
+    unsafe "la función comprueba la pista" { pacto_video_arriba(ref v.v, cual) }
+}
+
+/// Lo mismo, con los de un fichero aparte.
+pub fn arriba_de(v: ref Video, d: ref List[U8]) -> Bool effects { extern, alloc } {
+    let n = d.len();
+    unsafe "la función lee solo esos n bytes y se queda su propia copia de lo que saca" { pacto_video_fuera_arriba(ref v.v, ref d, n) }
 }
 
 /// Lee y descifra un poco más.

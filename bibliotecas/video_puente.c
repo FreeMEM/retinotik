@@ -93,6 +93,12 @@ typedef struct PactoVideo {
     int hay_dibujos;
     // Hasta dónde llegó el repaso de subtítulos del último salto: lo que venga hasta ahí ya está leído.
     int64_t repasado;
+    // Los segundos subtítulos, solo de texto. Llevan su propio pintor: libass guarda lo que ha preparado para el otro.
+    AVCodecContext *cs2;
+    int is2;
+    ASS_Track *arriba;
+    ASS_Renderer *pinta2;
+    int64_t repasado2;
     char texto[512];
 } PactoVideo;
 
@@ -175,6 +181,9 @@ void pacto_video_cierra(PactoVideo *v) {
     sws_freeContext(v->sws);
     if (v->pista) ass_free_track(v->pista);
     if (v->fuera) ass_free_track(v->fuera);
+    if (v->arriba) ass_free_track(v->arriba);
+    avcodec_free_context(&v->cs2);
+    if (v->pinta2) ass_renderer_done(v->pinta2);
     if (v->pinta) ass_renderer_done(v->pinta);
     if (v->lib) ass_library_done(v->lib);
     avformat_close_input(&v->f);
@@ -212,6 +221,8 @@ static bool letras(PactoVideo *v) {
     v->pinta = ass_renderer_init(v->lib);
     if (!v->pinta) return false;
     ass_set_fonts(v->pinta, NULL, "sans-serif", ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
+    v->pinta2 = ass_renderer_init(v->lib);
+    if (v->pinta2) ass_set_fonts(v->pinta2, NULL, "sans-serif", ASS_FONTPROVIDER_AUTODETECT, NULL, 1);
     return true;
 }
 
@@ -257,7 +268,8 @@ PactoVideo *pacto_video_abre(const uint8_t *ruta) {
     av_log_set_callback(callado);
     PactoVideo *v = calloc(1, sizeof *v);
     if (!v) return NULL;
-    v->iv = v->ia = v->is = -1;
+    v->iv = v->ia = v->is = v->is2 = -1;
+    v->repasado2 = AV_NOPTS_VALUE;
     v->son_t = v->desde = NAN;
     v->p = av_packet_alloc();
     v->cuadro = av_frame_alloc();
@@ -442,6 +454,17 @@ static void lee_subtitulo(PactoVideo *v) {
     avsubtitle_free(&s);
 }
 
+static void lee_arriba(PactoVideo *v) {
+    AVSubtitle s;
+    int hay = 0;
+    if (avcodec_decode_subtitle2(v->cs2, &s, &hay, v->p) < 0 || !hay) return;
+    AVRational b = v->f->streams[v->is2]->time_base;
+    double t = segundos(v->p->pts, b) - inicio(v), dura = v->p->duration > 0 ? (double)v->p->duration * av_q2d(b) : s.end_display_time / 1000.0;
+    for (unsigned i = 0; i < s.num_rects; i++)
+        if (s.rects[i]->ass) ass_process_chunk(v->arriba, s.rects[i]->ass, (int)strlen(s.rects[i]->ass), (long long)(t * 1000), (long long)(dura * 1000));
+    avsubtitle_free(&s);
+}
+
 static int encola(PactoVideo *v) {
     // Lo que siga entrelazado se pinta tal cual, con sus rayas: así no lo rechaza el que lo escala.
     v->cuadro->flags &= ~AV_FRAME_FLAG_INTERLACED;
@@ -562,6 +585,10 @@ int32_t pacto_video_anda(PactoVideo *v) {
         int64_t ts = v->p->dts != AV_NOPTS_VALUE ? v->p->dts : v->p->pts;
         if (v->repasado == AV_NOPTS_VALUE || ts > v->repasado) lee_subtitulo(v);
     }
+    else if (v->p->stream_index == v->is2 && v->cs2) {
+        int64_t ts = v->p->dts != AV_NOPTS_VALUE ? v->p->dts : v->p->pts;
+        if (v->repasado2 == AV_NOPTS_VALUE || ts > v->repasado2) lee_arriba(v);
+    }
     av_packet_unref(v->p);
     return 1;
 }
@@ -603,16 +630,18 @@ static bool ve_a(PactoVideo *v, double t) {
 
 // Un subtítulo que empezó antes del segundo t puede seguir en pantalla: se repasan los diez de antes, sin descifrar lo demás.
 static void repasa_subtitulos(PactoVideo *v, double t) {
-    v->repasado = AV_NOPTS_VALUE;
+    v->repasado = v->repasado2 = AV_NOPTS_VALUE;
     // Tras un salto FFmpeg numera los de texto otra vez desde cero, y libass tiraría los nuevos por repetidos.
     if (v->pista) ass_flush_events(v->pista);
-    if (!v->cs || !ve_a(v, t > 10 ? t - 10 : 0)) return;
+    if (v->arriba && v->cs2) ass_flush_events(v->arriba);
+    if ((!v->cs && !v->cs2) || !ve_a(v, t > 10 ? t - 10 : 0)) return;
     bool sigue = true;
     while (sigue && av_read_frame(v->f, v->p) >= 0) {
         int64_t ts = v->p->dts != AV_NOPTS_VALUE ? v->p->dts : v->p->pts;
         double va = segundos(ts, v->f->streams[v->p->stream_index]->time_base) - inicio(v);
         if (va > t) sigue = false;
-        else if (v->p->stream_index == v->is) { lee_subtitulo(v); v->repasado = ts; }
+        else if (v->p->stream_index == v->is && v->cs) { lee_subtitulo(v); v->repasado = ts; }
+        else if (v->p->stream_index == v->is2 && v->cs2) { lee_arriba(v); v->repasado2 = ts; }
         av_packet_unref(v->p);
     }
 }
@@ -626,6 +655,7 @@ bool pacto_video_salta(PactoVideo *v, double t) {
     if (v->cv) avcodec_flush_buffers(v->cv);
     if (v->ca) avcodec_flush_buffers(v->ca);
     if (v->cs) avcodec_flush_buffers(v->cs);
+    if (v->cs2) avcodec_flush_buffers(v->cs2);
     swr_free(&v->swr);
     quita_filtro(v);
     vacia_fila(&v->fila_v);
@@ -672,7 +702,7 @@ static int64_t salta_memoria(void *q, int64_t a, int modo) {
 }
 
 // Los subtítulos de un fichero aparte (.srt, .ass…), en UTF-8.
-bool pacto_video_fuera(PactoVideo *v, const uint8_t *d, uint64_t n) {
+static bool de_fuera(PactoVideo *v, const uint8_t *d, uint64_t n, ASS_Track **donde) {
     if (!n || n > 64 << 20 || !letras(v)) return false;
     Memoria m = { d, (int64_t)n, 0 };
     uint8_t *b = av_malloc(4096);
@@ -692,15 +722,15 @@ bool pacto_video_fuera(PactoVideo *v, const uint8_t *d, uint64_t n) {
         if (c && avcodec_parameters_to_context(c, s->codecpar) >= 0) {
             c->pkt_timebase = s->time_base;
             if (avcodec_open2(c, k, NULL) >= 0) {
-                if (v->fuera) ass_free_track(v->fuera);
-                v->fuera = pista_de(v, c);
-                while (v->fuera && av_read_frame(f, p) >= 0) {
+                if (*donde) ass_free_track(*donde);
+                *donde = pista_de(v, c);
+                while (*donde && av_read_frame(f, p) >= 0) {
                     AVSubtitle t;
                     int hay = 0;
                     if (avcodec_decode_subtitle2(c, &t, &hay, p) >= 0 && hay) {
                         double ini = segundos(p->pts, s->time_base), dura = (double)p->duration * av_q2d(s->time_base);
                         for (unsigned i = 0; i < t.num_rects; i++)
-                            if (t.rects[i]->ass) { ass_process_chunk(v->fuera, t.rects[i]->ass, (int)strlen(t.rects[i]->ass), (long long)(ini * 1000), (long long)(dura * 1000)); bien = true; }
+                            if (t.rects[i]->ass) { ass_process_chunk(*donde, t.rects[i]->ass, (int)strlen(t.rects[i]->ass), (long long)(ini * 1000), (long long)(dura * 1000)); bien = true; }
                         avsubtitle_free(&t);
                     }
                     av_packet_unref(p);
@@ -708,7 +738,6 @@ bool pacto_video_fuera(PactoVideo *v, const uint8_t *d, uint64_t n) {
             }
         }
     }
-    v->ver_fuera = bien;
     avcodec_free_context(&c);
     av_packet_free(&p);
     avformat_close_input(&f);
@@ -716,6 +745,45 @@ bool pacto_video_fuera(PactoVideo *v, const uint8_t *d, uint64_t n) {
     av_freep(&io->buffer);
     avio_context_free(&io);
     return bien;
+}
+
+bool pacto_video_fuera(PactoVideo *v, const uint8_t *d, uint64_t n) { return v->ver_fuera = de_fuera(v, d, n, &v->fuera); }
+
+static void quita_arriba(PactoVideo *v) {
+    avcodec_free_context(&v->cs2);
+    if (v->arriba) ass_free_track(v->arriba);
+    v->arriba = NULL;
+    v->is2 = -1;
+    v->repasado2 = AV_NOPTS_VALUE;
+}
+
+// Lo que iba abajo pasa arriba; lo que tiene su propio sitio (un cartel) se queda en él.
+static void sube(ASS_Track *t) {
+    for (int i = 0; t && i < t->n_styles; i++)
+        if (!(t->styles[i].Alignment & (VALIGN_TOP | VALIGN_CENTER))) t->styles[i].Alignment |= VALIGN_TOP;
+}
+
+// Unos segundos subtítulos, arriba, de otra pista de texto. -1 los quita.
+bool pacto_video_arriba(PactoVideo *v, int32_t i) {
+    quita_arriba(v);
+    if (i < 0) return true;
+    if (i >= (int32_t)v->f->nb_streams || i == v->is || v->f->streams[i]->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) return false;
+    const AVCodecDescriptor *q = avcodec_descriptor_get(v->f->streams[i]->codecpar->codec_id);
+    if (!q || !(q->props & AV_CODEC_PROP_TEXT_SUB) || !letras(v)) return false;
+    v->cs2 = descifra(v, i, 1);
+    v->arriba = v->cs2 ? pista_de(v, v->cs2) : NULL;
+    if (!v->arriba) { quita_arriba(v); return false; }
+    sube(v->arriba);
+    v->is2 = i;
+    return true;
+}
+
+// Lo mismo, de un fichero aparte.
+bool pacto_video_fuera_arriba(PactoVideo *v, const uint8_t *d, uint64_t n) {
+    quita_arriba(v);
+    if (!de_fuera(v, d, n, &v->arriba)) { quita_arriba(v); return false; }
+    sube(v->arriba);
+    return true;
 }
 
 static inline uint32_t mezcla(uint32_t a, uint32_t b, unsigned k) {
@@ -898,28 +966,32 @@ bool pacto_video_pinta(PactoVideo *v, uint32_t *px, uint64_t n, int32_t lan, int
     return true;
 }
 
+static void pinta_letras(ASS_Renderer *p, ASS_Track *pista, uint32_t *px, int lan, int an, int al, double t, double tamano) {
+    ass_set_frame_size(p, an, al);
+    ass_set_font_scale(p, tamano);
+    for (ASS_Image *i = ass_render_frame(p, pista, (long long)(t * 1000), NULL); i; i = i->next) {
+        uint32_t color = i->color >> 8;
+        unsigned opaco = 255 - (i->color & 255);
+        for (int f = 0; f < i->h; f++) {
+            int fy = i->dst_y + f;
+            if (fy < 0 || fy >= al) continue;
+            uint32_t *l = px + (int64_t)fy * lan;
+            for (int k = 0; k < i->w; k++) {
+                int fx = i->dst_x + k;
+                unsigned m = i->bitmap[f * i->stride + k] * opaco / 255;
+                if (m && fx >= 0 && fx < an) l[fx] = mezcla(l[fx], color, m);
+            }
+        }
+    }
+}
+
 // Pinta los subtítulos del segundo t sobre esa misma caja. `tamano` agranda la letra; 1 es lo normal.
 void pacto_video_subtitula(PactoVideo *v, uint32_t *px, uint64_t n, int32_t lan, int32_t lal, int32_t x, int32_t y, int32_t an, int32_t al, double t, double tamano) {
     if (an < 2 || al < 2 || x < 0 || y < 0 || lan <= 0 || lal <= 0 || an > lan - x || al > lal - y || n < (uint64_t)lan * (uint64_t)lal) return;
     ASS_Track *pista = v->ver_fuera ? v->fuera : v->is >= 0 ? v->pista : NULL;
-    if (pista && v->pinta) {
-        ass_set_frame_size(v->pinta, an, al);
-        ass_set_font_scale(v->pinta, tamano);
-        for (ASS_Image *i = ass_render_frame(v->pinta, pista, (long long)(t * 1000), NULL); i; i = i->next) {
-            uint32_t color = i->color >> 8;
-            unsigned opaco = 255 - (i->color & 255);
-            for (int f = 0; f < i->h; f++) {
-                int fy = i->dst_y + f;
-                if (fy < 0 || fy >= al) continue;
-                uint32_t *l = px + (int64_t)(y + fy) * lan + x;
-                for (int k = 0; k < i->w; k++) {
-                    int fx = i->dst_x + k;
-                    unsigned m = i->bitmap[f * i->stride + k] * opaco / 255;
-                    if (m && fx >= 0 && fx < an) l[fx] = mezcla(l[fx], color, m);
-                }
-            }
-        }
-    }
+    px += (int64_t)y * lan + x;
+    if (pista && v->pinta) pinta_letras(v->pinta, pista, px, lan, an, al, t, tamano);
+    if (v->arriba && v->pinta2) pinta_letras(v->pinta2, v->arriba, px, lan, an, al, t, tamano);
     while (v->hay_dibujos && v->dibujos[0].fin <= t) quita_dibujo(v, 0);
     if (!v->ver_fuera && v->hay_dibujos && t >= v->dibujos[0].ini) {
         const Dibujo *d = &v->dibujos[0];
@@ -932,7 +1004,7 @@ void pacto_video_subtitula(PactoVideo *v, uint32_t *px, uint64_t n, int32_t lan,
             int y0 = (int)((int64_t)r->y * al / dl), y1 = (int)((int64_t)(r->y + r->h) * al / dl);
             for (int f = y0 < 0 ? 0 : y0; f < y1 && f < al; f++) {
                 int o = (int)((int64_t)(f - y0) * r->h / (y1 - y0));
-                uint32_t *l = px + (int64_t)(y + f) * lan + x;
+                uint32_t *l = px + (int64_t)f * lan;
                 for (int k = x0 < 0 ? 0 : x0; k < x1 && k < an; k++) {
                     uint32_t c = paleta[r->data[0][o * r->linesize[0] + (int64_t)(k - x0) * r->w / (x1 - x0)]];
                     if (c >> 24) l[k] = mezcla(l[k], c, c >> 24);

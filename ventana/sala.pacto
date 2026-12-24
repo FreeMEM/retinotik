@@ -41,6 +41,8 @@ pub type Sala {
     subtitulos: List[Text],
     /// -1 sin subtítulos; hasta el número de pistas, una de ellas; después, los ficheros aparte.
     subtitulo: I64,
+    /// Los segundos subtítulos, que van arriba, contados igual.
+    arriba: I64,
     /// Los de DVD sueltos, si son los que se ven.
     vobsub: List[Vobsub],
     volumen: F32,
@@ -133,7 +135,7 @@ fn ensena_lista(a: mut Sala, db: ref Db) effects { extern, alloc, fs.read, fs.wr
 pub fn nueva(leer: ref Key[FsRead], db: ref Db) -> Sala effects { extern, alloc, fs.read, fs.write } {
     let mut a = Sala {
         ficheros: [], fichas: [], seguir: 0, busca: "", elegida: 0, primera: 0, con_lista: true, cine: [], ruta: "", pistas: [], capitulos: [], subtitulos: [],
-        subtitulo: -1, vobsub: [], pintado: 0, pinto_mandos: false, pinto_aviso: false, volumen: 0.85, mudo: false, noche: false, completa: false, raton_x: 0, raton_y: 0, mandos: 0, aviso: "", aviso_hasta: 0, arrastra: 0, letra: 1.0, forma: 0, tono: tono.normal(), retraso: 0.0, trozo_a: -1.0, trozo_b: -1.0, ayuda: false,
+        subtitulo: -1, arriba: -1, vobsub: [], pintado: 0, pinto_mandos: false, pinto_aviso: false, volumen: 0.85, mudo: false, noche: false, completa: false, raton_x: 0, raton_y: 0, mandos: 0, aviso: "", aviso_hasta: 0, arrastra: 0, letra: 1.0, forma: 0, tono: tono.normal(), retraso: 0.0, trozo_a: -1.0, trozo_b: -1.0, ayuda: false,
         apuntado: 0, mini: [], mini_t: -1.0, mini_llega: false, sucia: true, acaba: false,
     };
     match vistos.ficheros(ref leer, ref db) {
@@ -175,11 +177,13 @@ pub fn abre(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: re
             a.capitulos = video.capitulos(ref x);
             a.subtitulos = vistos.subtitulos_de(ref a.ficheros, ref ruta);
             a.subtitulo = -1;
+            a.arriba = -1;
             a.vobsub = [];
             for i in 0..a.pistas.len() { match a.pistas[i].clase { Clase.Subtitulos => { if a.pistas[i].puesta { a.subtitulo = i; } }, _ => {}, } }
             // Un fichero aparte con el mismo nombre se pone solo.
             if a.subtitulo < 0 and a.subtitulos.len() > 0 and pon_de_fuera(mut a.vobsub, ref x, ref leer, ref a.subtitulos[0]) { a.subtitulo = a.pistas.len(); }
             pon_lo_elegido(mut a, ref x, ref leer, ref db, ref ruta);
+            pon_arriba_elegido(mut a, ref x, ref leer, ref db, ref ruta);
             a.trozo_a = -1.0;
             a.trozo_b = -1.0;
             let clave = "retraso " + ruta;
@@ -385,10 +389,66 @@ fn otro_sonido(a: mut Sala, s: ref Sonido, db: ref Db) effects { extern, alloc, 
     }
 }
 
+/// Pone arriba los subtítulos número `k`. Da false si no pueden ir ahí: no son de texto o ya se ven abajo.
+fn pon_arriba(x: ref Video, pistas: ref List[Pista], sueltos: ref List[Text], abajo: I64, leer: ref Key[FsRead], k: I64) -> Bool effects { extern, alloc, fs.read } {
+    let np: I64 = pistas.len();
+    if k == abajo { return false; }
+    if k < np { return video.elige_arriba(ref x, pistas[k].cual); }
+    match leer.read_bytes(sueltos[k - np].copy()) {
+        Ok(d) => { let u = letras.a_utf8(ref d); video.arriba_de(ref x, ref u) },
+        Err(_) => false,
+    }
+}
+
+/// Los segundos subtítulos siguientes, para ver dos idiomas a la vez. Tras los últimos, ninguno.
+fn otros_arriba(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    if a.cine.len() == 0 { return (); }
+    let np: I64 = a.pistas.len();
+    let total = np + a.subtitulos.len();
+    let habia = a.arriba >= 0;
+    let mut k = a.arriba + 1;
+    a.arriba = -1;
+    while k < total and a.arriba < 0 {
+        if pon_arriba(ref a.cine[0].v, ref a.pistas, ref a.subtitulos, a.subtitulo, ref leer, k) { a.arriba = k; }
+        k += 1;
+    }
+    k = a.arriba;
+    if k < 0 {
+        let _q = video.elige_arriba(ref a.cine[0].v, -1);
+        di(mut a, if habia { "Sin subtítulos arriba" } else { "No hay otros subtítulos de texto" });
+        if not habia { return (); }
+    } else {
+        let n = "Subtítulos arriba: " + (if k < np { nombre_pista(ref a.pistas[k]) } else { a.subtitulos[k - np].copy() });
+        di(mut a, n);
+        // Los del rato que ya se ha leído hay que volver a leerlos.
+        let t = a.cine[0].t;
+        if k < np { cine.salta(mut a.cine[0], ref s, t); }
+    }
+    let que = if k < 0 { "no" } else { if k < np { "pista|" + senas(ref a.pistas[k]) } else { "fuera|" + cola(ref a.subtitulos[k - np], ref a.ruta) } };
+    let _e = vistos.elige(ref db, ref a.ruta, ref "arriba", ref que);
+}
+
+/// Pone arriba los que se eligieron la otra vez, si los tiene.
+fn pon_arriba_elegido(a: mut Sala, x: ref Video, leer: ref Key[FsRead], db: ref Db, ruta: ref Text) effects { extern, alloc, fs.read, fs.write } {
+    let que = vistos.elegido(ref db, ref ruta, ref "arriba");
+    let partes = que.split("|");
+    if partes.len() < 2 { return (); }
+    let mut k: I64 = -1;
+    if partes[0] == "pista" {
+        let quiero = que.split("pista|")[1].copy();
+        k = parecida(ref a.pistas, false, ref quiero);
+    } else {
+        for i in 0..a.subtitulos.len() { if cola(ref a.subtitulos[i], ref ruta) == partes[1] { k = a.pistas.len() + i; } }
+    }
+    if k >= 0 and pon_arriba(ref x, ref a.pistas, ref a.subtitulos, a.subtitulo, ref leer, k) { a.arriba = k; }
+}
+
 /// Los subtítulos siguientes: las pistas, los ficheros aparte y ninguno.
 fn otros_subtitulos(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido, db: ref Db) effects { extern, alloc, clock.read, fs.read, fs.write } {
     if a.cine.len() == 0 { return (); }
     pasa_subtitulos(mut a, ref leer, ref s);
+    // Los mismos no salen dos veces: los de abajo mandan.
+    if a.arriba >= 0 and a.arriba == a.subtitulo { a.arriba = -1; let _q = video.elige_arriba(ref a.cine[0].v, -1); }
     if a.pistas.len() + a.subtitulos.len() > 0 { apunta_subtitulos(ref a, ref db); }
 }
 
@@ -474,6 +534,7 @@ pub fn que_hay(a: ref Sala) -> Text effects { alloc } {
     for p in a.pistas { match p.clase { Clase.Sonido => { if p.puesta { t = t + " " + nombre_pista(ref p); } }, _ => {}, } }
     t = t + ", subtítulos " + (if a.subtitulo < 0 { "no" } else { if a.subtitulo < np { nombre_pista(ref a.pistas[a.subtitulo]) } else { a.subtitulos[a.subtitulo - np].copy() } });
     for v in a.vobsub { t = t + " " + vobsub.idioma(ref v); }
+    if a.arriba >= 0 { t = t + ", arriba " + (if a.arriba < np { nombre_pista(ref a.pistas[a.arriba]) } else { a.subtitulos[a.arriba - np].copy() }); }
     t + ", volumen " + (a.volumen * 100.0 + 0.5).to_i64().to_text() + ", letra " + (a.letra * 100.0 + 0.5).to_i64().to_text()
         + ", " + nombre_forma(a.forma) + ", retraso " + a.retraso.to_text() + ", trozo " + a.trozo_a.to_text() + " " + a.trozo_b.to_text() + (if a.cine.len() > 0 and a.cine[0].atraso != 0.0 { ", imagen atrasada " + a.cine[0].atraso.to_text() } else { "" }) + (if a.noche { ", modo noche" } else { "" }) + (if tono.intacto(ref a.tono) { "" } else { ", tono " + tono.escribe(ref a.tono) })
 }
@@ -760,7 +821,7 @@ fn pinta_ayuda(l: mut Lienzo, t: mut Letras) effects { extern, alloc } {
         "Espacio", "parar o seguir", "Izquierda", "5 segundos atrás; con Mayús, 60", "Derecha", "y adelante", "Arriba Abajo", "volumen", "AvPág RePág", "capítulos",
         ". ,", "un cuadro adelante o atrás", "+ - 0", "velocidad", "b", "repetir un trozo", "z", "forma de la imagen", "f", "pantalla completa",
         "1 2", "contraste; con 7, todo normal", "3 4", "brillo", "5 6", "color",
-        "a", "sonido", "s", "subtítulos", "t", "tamaño de la letra", "j k", "adelantar o atrasar subtítulos", "g h", "ajustar imagen y sonido",
+        "a", "sonido", "s", "subtítulos", "w", "otros subtítulos arriba", "t", "tamaño de la letra", "j k", "adelantar o atrasar subtítulos", "g h", "ajustar imagen y sonido",
         "m", "callar", "d", "modo noche: voces altas, golpes bajos", "c", "guardar una foto", "n p", "vídeo siguiente o anterior", "l", "la lista", "Control Q", "salir",
     ];
     let filas: I32 = teclas.len() / 2;
@@ -895,6 +956,7 @@ fn pulsa(a: mut Sala, k: Tecla, mayus: Bool, leer: ref Key[FsRead], escribir: re
             if c == "m" { calla(mut a, ref s); }
             if c == "a" { otro_sonido(mut a, ref s, ref db); }
             if c == "s" { otros_subtitulos(mut a, ref leer, ref s, ref db); }
+            if c == "w" { otros_arriba(mut a, ref leer, ref s, ref db); }
             if c == "c" { captura(mut a, ref escribir); }
             if c == "l" { ensena_lista(mut a, ref db); }
             if c == "+" { pon_velocidad(mut a, ref s, 1.1); }
