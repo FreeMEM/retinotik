@@ -1,0 +1,68 @@
+module medios.video.noche level 1
+
+use medios.mates
+
+// Iguala el sonido de una película: sube lo flojo, que suelen ser las voces, y baja lo fuerte. Para verla de noche.
+//
+// Mide la fuerza cada dos milésimas de segundo. Baja deprisa y sube despacio, para que no se note respirar.
+
+/// Los instantes de cada medida.
+fn trozo() -> U64 { 96 }
+
+pub type Noche {
+    /// La fuerza media de lo que suena, al cuadrado, con el uno como tope.
+    fuerza: F64,
+    /// Por cuánto se está multiplicando.
+    por: F64,
+}
+
+/// Recién encendido, sin cambiar nada aún.
+pub fn nueva() -> Noche { Noche { fuerza: 0.01, por: 1.0 } }
+
+/// Por cuánto habría que multiplicar un sonido de esa fuerza. En el casi silencio no se sube nada: solo se oiría el soplido.
+fn quiere(fuerza: F64, antes: F64) -> F64 {
+    if fuerza < 0.000001 { return antes; }
+    // En pasos de seis decibelios: lo que falta para quedar a dieciocho del tope, y de eso, dos tercios.
+    let faltan = (-3.0 - mates.log2(fuerza) * 0.5) * 0.66;
+    mates.dos_a(if faltan > 2.0 { 2.0 } else { if faltan < -3.0 { -3.0 } else { faltan } })
+}
+
+/// Lo que puede crecer un trozo sin pasarse del tope.
+fn tope(m: ref List[I16], desde: U64, hasta: U64) -> F64 {
+    let mut pico = 1.0;
+    for i in desde..hasta {
+        let x = m[i].to_f64().abs();
+        if x > pico { pico = x; }
+    }
+    30000.0 / pico
+}
+
+/// Iguala un trozo de sonido estéreo.
+pub fn iguala(n: mut Noche, m: mut List[I16]) {
+    let mut a: U64 = 0;
+    let mut cabe = tope(ref m, 0, if m.len() < trozo() * 2 { m.len() } else { trozo() * 2 });
+    if n.por > cabe { n.por = cabe; }
+    while a < m.len() {
+        let b = if a + trozo() * 2 < m.len() { a + trozo() * 2 } else { m.len() };
+        let c = if b + trozo() * 2 < m.len() { b + trozo() * 2 } else { m.len() };
+        let mut s = 0.0;
+        for i in a..b { let x = m[i].to_f64() / 32768.0; s += x * x; }
+        s = s / (b - a).to_f64();
+        n.fuerza += (s - n.fuerza) * (if s > n.fuerza { 0.12 } else { 0.008 });
+        let mut va = quiere(n.fuerza, n.por);
+        // Sube, como mucho, al doble en medio segundo.
+        if va > n.por * 1.0028 { va = n.por * 1.0028; }
+        // Se mira también el trozo que viene: así ya ha bajado cuando llega el golpe.
+        let luego = tope(ref m, b, c);
+        let menos = if cabe < luego { cabe } else { luego };
+        if va > menos { va = menos; }
+        let paso = (va - n.por) / (b - a).to_f64();
+        for i in a..b {
+            let x = m[i].to_f64() * (n.por + paso * (i - a).to_f64());
+            m[i] = (if x > 32767.0 { 32767.0 } else { if x < -32767.0 { -32767.0 } else { x } }).to_i64();
+        }
+        n.por = va;
+        cabe = luego;
+        a = b;
+    }
+}

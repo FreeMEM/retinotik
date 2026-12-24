@@ -6,6 +6,8 @@ use bibliotecas.video
 use bibliotecas.video.{Video, Marcha}
 use medios.video.estira
 use medios.video.estira.{Estira}
+use medios.video.noche
+use medios.video.noche.{Noche}
 
 // Lleva un vídeo a su paso: mantiene llenas las colas, sabe por qué segundo va y pasa cada cuadro cuando le toca.
 //
@@ -31,6 +33,9 @@ pub type Cine {
     /// Lo que se atrasa el sonido respecto a la imagen, en segundos.
     atraso: F64,
     con_sonido: Bool,
+    /// Sube lo flojo y baja lo fuerte.
+    de_noche: Bool,
+    noche: Noche,
 }
 
 /// Prepara un vídeo recién abierto, parado en su principio.
@@ -39,7 +44,7 @@ pub fn nuevo(v: Video) -> Cine effects { extern, alloc } {
     for p in video.pistas(ref v) { if p.puesta and es_sonido(ref p) { con_sonido = true; } }
     Cine {
         v: v, t: 0.0, ms: 0, velocidad: 1.0, en_marcha: true, son_hasta: 0.0, estira: estira.nuevo(), saltando: true, leido: false, lleno: false, atraso: 0.0,
-        con_sonido: con_sonido,
+        con_sonido: con_sonido, de_noche: false, noche: noche.nueva(),
     }
 }
 
@@ -103,6 +108,7 @@ fn oye(c: mut Cine, s: ref Sonido) effects { extern, alloc } {
         for _i in 0..9600 { m.push(0); }
         let n = video.sonido(ref c.v, mut m, mut t);
         for i in 0..n * 2 { trozo.push(m[i]); }
+        if c.de_noche { noche.iguala(mut c.noche, mut trozo); }
     }
     if c.velocidad == 1.0 {
         let _p = sdl.poner(ref s, ref trozo);

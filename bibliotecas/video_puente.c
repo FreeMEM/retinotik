@@ -319,12 +319,12 @@ void pacto_video_datos(PactoVideo *v, double *dura, int32_t *d) {
     d[4] = (int32_t)v->f->nb_chapters;
 }
 
-// La clase de una pista: 0 otra cosa, 1 vídeo, 2 sonido, 3 subtítulos. `puesta` dice si es la elegida.
+// La clase de una pista: 0 otra cosa, 1 vídeo, 2 sonido, 3 subtítulos. `puesta` lleva un 1 si es la elegida y un 2 si solo traduce carteles.
 int32_t pacto_video_pista(PactoVideo *v, int32_t i, int32_t *puesta) {
     *puesta = 0;
     if (i < 0 || i >= (int32_t)v->f->nb_streams) return 0;
     AVStream *s = v->f->streams[i];
-    *puesta = i == v->iv || i == v->ia || (i == v->is && !v->ver_fuera);
+    *puesta = (i == v->iv || i == v->ia || (i == v->is && !v->ver_fuera)) | (s->disposition & AV_DISPOSITION_FORCED ? 2 : 0);
     if (s->disposition & AV_DISPOSITION_ATTACHED_PIC) return 0;
     switch (s->codecpar->codec_type) {
     case AVMEDIA_TYPE_VIDEO: return 1;

@@ -12,6 +12,7 @@ use medios.ventana.estilo.{Letras, fondo, panel, claro, medio, tenue, realce, am
 use medios.video.cine
 use medios.video.cine.{Cine}
 use medios.video.letras
+use medios.video.noche
 use medios.video.vobsub
 use medios.video.vobsub.{Vobsub}
 use medios.video.vistos
@@ -39,6 +40,8 @@ pub type Sala {
     vobsub: List[Vobsub],
     volumen: F32,
     mudo: Bool,
+    /// El sonido igualado: las voces más altas y los golpes más bajos.
+    noche: Bool,
     completa: Bool,
     raton_x: I32,
     raton_y: I32,
@@ -110,7 +113,7 @@ pub fn abre_vistos(leer: ref Key[FsRead], escribir: ref Key[FsWrite]) -> Result[
 pub fn nueva(leer: ref Key[FsRead], db: ref Db) -> Sala effects { extern, alloc, fs.read, fs.write } {
     let mut a = Sala {
         ficheros: [], fichas: [], busca: "", elegida: 0, primera: 0, con_lista: true, cine: [], ruta: "", pistas: [], capitulos: [], subtitulos: [],
-        subtitulo: -1, vobsub: [], pintado: 0, pinto_mandos: false, pinto_aviso: false, volumen: 0.85, mudo: false, completa: false, raton_x: 0, raton_y: 0, mandos: 0, aviso: "", aviso_hasta: 0, arrastra: 0, letra: 1.0, forma: 0, retraso: 0.0, trozo_a: -1.0, trozo_b: -1.0, ayuda: false,
+        subtitulo: -1, vobsub: [], pintado: 0, pinto_mandos: false, pinto_aviso: false, volumen: 0.85, mudo: false, noche: false, completa: false, raton_x: 0, raton_y: 0, mandos: 0, aviso: "", aviso_hasta: 0, arrastra: 0, letra: 1.0, forma: 0, retraso: 0.0, trozo_a: -1.0, trozo_b: -1.0, ayuda: false,
         apuntado: 0, mini: [], mini_t: -1.0, mini_llega: false, sucia: true, acaba: false,
     };
     match vistos.ficheros(ref leer, ref db) {
@@ -118,6 +121,7 @@ pub fn nueva(leer: ref Key[FsRead], db: ref Db) -> Sala effects { extern, alloc,
         Err(e) => { a.aviso = que_falla(ref e); },
     }
     a.volumen = vistos.ajuste(ref db, ref "volumen", 85).to_f32() / 100.0;
+    a.noche = vistos.ajuste(ref db, ref "noche", 0) == 1;
     a.letra = vistos.ajuste(ref db, ref "letra", 100).to_f64() / 100.0;
     if a.volumen < 0.0 or a.volumen > 1.0 { a.volumen = 0.85; }
     if a.letra < 0.5 or a.letra > 3.0 { a.letra = 1.0; }
@@ -167,6 +171,7 @@ pub fn abre(a: mut Sala, leer: ref Key[FsRead], s: ref Sonido, db: ref Db, v: re
             for f in a.fichas { if f.ruta == ruta { desde = f.segundo; if titulo == "" { titulo = f.nombre.copy(); } } }
             sdl.titulo(ref v, ref titulo);
             let mut c = cine.nuevo(x);
+            c.de_noche = a.noche;
             cine.marcha(mut c, ref s, true);
             if desde > 5 { cine.salta(mut c, ref s, desde.to_f64()); }
             a.cine.push(c);
@@ -221,14 +226,16 @@ fn nombre_pista(p: ref Pista) -> Text effects { alloc } {
     t + " (" + p.formato + ")"
 }
 
-fn idioma(c: ref Text) -> Text effects { alloc } {
+fn idioma(todo: ref Text) -> Text effects { alloc } {
+    // "es-ES" y "es-419" son el mismo idioma para elegir.
+    let c = todo.split("-")[0].copy();
     let codigos = ["spa", "es", "eng", "en", "fre", "fra", "ger", "deu", "ita", "por", "cat", "glg", "eus", "baq", "jpn", "rus", "chi", "zho", "kor"];
     let nombres = [
         "español", "español", "inglés", "inglés", "francés", "francés", "alemán", "alemán", "italiano", "portugués", "catalán", "gallego", "euskera", "euskera",
         "japonés", "ruso", "chino", "chino", "coreano",
     ];
     for i in 0..codigos.len() { if codigos[i] == c { return nombres[i].copy(); } }
-    if c == "und" { "" } else { c.copy() }
+    if c == "und" { "" } else { c }
 }
 
 /// Cómo se apunta una pista: por su idioma y su título, que en otro capítulo puede ir en otro orden.
@@ -268,10 +275,35 @@ fn apunta_subtitulos(a: ref Sala, db: ref Db) effects { extern, alloc, fs.read, 
     let _e = vistos.elige(ref db, ref a.ruta, ref "subtitulos", ref que);
 }
 
+/// Los subtítulos de un vídeo del que no se ha elegido nada: en español si se oye otro idioma y, si se oye en español, solo los
+/// que traducen carteles y frases sueltas.
+fn subtitulos_solos(a: mut Sala, x: ref Video) effects { extern, alloc } {
+    let np: I64 = a.pistas.len();
+    if a.subtitulo >= np { return (); }
+    let mut oigo = "";
+    for p in a.pistas { match p.clase { Clase.Sonido => { if p.puesta { oigo = idioma(ref p.idioma); } }, _ => {}, } }
+    if oigo == "" and a.subtitulo < 0 { return (); }
+    let mut cual: I64 = -1;
+    for i in 0..a.pistas.len() {
+        let vale = match a.pistas[i].clase { Clase.Subtitulos => a.pistas[i].forzada == (oigo == "español"), _ => false, };
+        if cual < 0 and vale and idioma(ref a.pistas[i].idioma) == "español" { cual = i; }
+    }
+    // Los que el vídeo trae puestos se dejan si no hay otros mejores, salvo que sean de otro idioma y ya se oiga en español.
+    if cual < 0 {
+        if a.subtitulo < 0 or oigo != "español" or idioma(ref a.pistas[a.subtitulo].idioma) == "español" { return (); }
+        let _n = video.elige_subtitulos(ref x, -1);
+        a.subtitulo = -1;
+        return ();
+    }
+    if cual != a.subtitulo and video.elige_subtitulos(ref x, a.pistas[cual].cual) { a.subtitulo = cual; }
+}
+
 /// Pone el sonido y los subtítulos que se eligieron la otra vez, si los tiene. Si no, se queda con los que salen solos.
 fn pon_lo_elegido(a: mut Sala, x: ref Video, leer: ref Key[FsRead], db: ref Db, ruta: ref Text) effects { extern, alloc, fs.read, fs.write } {
     let son = vistos.elegido(ref db, ref ruta, ref "sonido");
-    let k = if son == "" { -1 } else { parecida(ref a.pistas, true, ref son) };
+    // Sin nada elegido, el sonido en español si lo tiene.
+    let quiero_son = if son == "" { "español|" } else { son };
+    let k = parecida(ref a.pistas, true, ref quiero_son);
     if k >= 0 and not a.pistas[k].puesta {
         let mut habia: I32 = -1;
         for p in a.pistas { match p.clase { Clase.Sonido => { if p.puesta { habia = p.cual; } }, _ => {}, } }
@@ -279,7 +311,7 @@ fn pon_lo_elegido(a: mut Sala, x: ref Video, leer: ref Key[FsRead], db: ref Db, 
         a.pistas = video.pistas(ref x);
     }
     let sub = vistos.elegido(ref db, ref ruta, ref "subtitulos");
-    if sub == "" { return (); }
+    if sub == "" { subtitulos_solos(mut a, ref x); return (); }
     if sub == "no" {
         let _n = video.elige_subtitulos(ref x, -1);
         a.vobsub = [];
@@ -422,7 +454,7 @@ pub fn que_hay(a: ref Sala) -> Text effects { alloc } {
     t = t + ", subtítulos " + (if a.subtitulo < 0 { "no" } else { if a.subtitulo < np { nombre_pista(ref a.pistas[a.subtitulo]) } else { a.subtitulos[a.subtitulo - np].copy() } });
     for v in a.vobsub { t = t + " " + vobsub.idioma(ref v); }
     t + ", volumen " + (a.volumen * 100.0 + 0.5).to_i64().to_text() + ", letra " + (a.letra * 100.0 + 0.5).to_i64().to_text()
-        + ", " + nombre_forma(a.forma) + ", retraso " + a.retraso.to_text() + ", trozo " + a.trozo_a.to_text() + " " + a.trozo_b.to_text()
+        + ", " + nombre_forma(a.forma) + ", retraso " + a.retraso.to_text() + ", trozo " + a.trozo_a.to_text() + " " + a.trozo_b.to_text() + (if a.noche { ", modo noche" } else { "" })
 }
 
 fn pon_volumen(a: mut Sala, s: ref Sonido, v: F32) effects { extern, alloc, clock.read } {
@@ -437,6 +469,14 @@ fn calla(a: mut Sala, s: ref Sonido) effects { extern, clock.read } {
     a.mudo = not a.mudo;
     let _v = sdl.volumen(ref s, if a.mudo { 0.0 } else { a.volumen * a.volumen });
     di(mut a, if a.mudo { "Sin sonido" } else { "Con sonido" });
+}
+
+/// Enciende o apaga el modo noche, y lo recuerda para todos los vídeos.
+fn modo_noche(a: mut Sala, db: ref Db) effects { extern, alloc, clock.read, fs.read, fs.write } {
+    a.noche = not a.noche;
+    vistos.pon_ajuste(ref db, ref "noche", if a.noche { 1 } else { 0 });
+    if a.cine.len() > 0 { a.cine[0].de_noche = a.noche; a.cine[0].noche = noche.nueva(); }
+    di(mut a, if a.noche { "Modo noche: voces más altas y golpes más bajos" } else { "Sonido normal" });
 }
 
 fn capitulo(a: mut Sala, s: ref Sonido, adelante: Bool) effects { extern, alloc, clock.read, fs.read } {
@@ -672,7 +712,7 @@ fn pinta_ayuda(l: mut Lienzo, t: mut Letras) effects { extern, alloc } {
         "Espacio", "parar o seguir", "Izquierda", "5 segundos atrás; con Mayús, 60", "Derecha", "y adelante", "Arriba Abajo", "volumen", "AvPág RePág", "capítulos",
         ". ,", "un cuadro adelante o atrás", "+ - 0", "velocidad", "b", "repetir un trozo", "z", "forma de la imagen", "f", "pantalla completa",
         "a", "sonido", "s", "subtítulos", "t", "tamaño de la letra", "j k", "adelantar o atrasar subtítulos", "g h", "ajustar imagen y sonido",
-        "m", "callar", "c", "guardar una foto", "n p", "vídeo siguiente o anterior", "l", "la lista", "Control Q", "salir",
+        "m", "callar", "d", "modo noche: voces altas, golpes bajos", "c", "guardar una foto", "n p", "vídeo siguiente o anterior", "l", "la lista", "Control Q", "salir",
     ];
     let filas: I32 = teclas.len() / 2;
     let an = menor(460, l.an - 20);
@@ -819,6 +859,7 @@ fn pulsa(a: mut Sala, k: Tecla, mayus: Bool, leer: ref Key[FsRead], escribir: re
             if c == "k" { retrasa(mut a, ref db, 0.1); }
             if c == "z" { otra_forma(mut a, ref db); }
             if c == "b" { marca_trozo(mut a); }
+            if c == "d" { modo_noche(mut a, ref db); }
             if c == "g" or c == "h" { atrasa(mut a, if c == "g" { -0.05 } else { 0.05 }); }
             if c == "t" { a.letra = if a.letra > 1.9 { 0.7 } else { a.letra + 0.15 }; a.sucia = true; }
         },

@@ -55,6 +55,8 @@ pub type Pista {
     formato: Text,
     /// Es la que está puesta.
     puesta: Bool,
+    /// Son unos subtítulos que solo traducen carteles y frases sueltas.
+    forzada: Bool,
 }
 
 pub type Capitulo {
@@ -104,7 +106,7 @@ pub fn pistas(v: ref Video) -> List[Pista] effects { extern, alloc } {
         let c = unsafe "escribe un número y hay sitio" { pacto_video_pista(ref v.v, i, mut puesta) };
         if c > 0 {
             let clase = if c == 1 { Clase.Imagen } else { if c == 2 { Clase.Sonido } else { Clase.Subtitulos } };
-            l.push(Pista { cual: i, clase: clase, idioma: texto(ref v, i, 0), titulo: texto(ref v, i, 1), formato: texto(ref v, i, 2), puesta: puesta[0] != 0 });
+            l.push(Pista { cual: i, clase: clase, idioma: texto(ref v, i, 0), titulo: texto(ref v, i, 1), formato: texto(ref v, i, 2), puesta: (puesta[0] & 1) != 0, forzada: (puesta[0] & 2) != 0 });
         }
     }
     l

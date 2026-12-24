@@ -1,0 +1,34 @@
+module medios.pruebas.noche level 1
+
+use medios.video.noche
+
+// Pasa por el modo noche un fichero de sonido sin cabecera (48000 por segundo, estéreo, 16 bits). Se teclean dos nombres:
+// el que se lee y el que se escribe.
+
+fn main(c: Key[Console], leer: Key[FsRead], escribir: Key[FsWrite]) -> Result[(), IoError] effects { console.read, console.print, alloc, fs.read, fs.write } {
+    let de = c.read_line().unwrap_or("");
+    let a = c.read_line().unwrap_or("");
+    let d = leer.read_bytes(de)?;
+    let mut n = noche.nueva();
+    let mut sale: List[U8] = [];
+    let mut m: List[I16] = [];
+    for i in 0..d.len() / 2 {
+        let bajo: I64 = d[i * 2];
+        let alto: I64 = d[i * 2 + 1];
+        let x = alto * 256 + bajo;
+        m.push(if x > 32767 { x - 65536 } else { x });
+        // A trozos de una décima, como en el reproductor.
+        if m.len() == 9600 or i + 1 == d.len() / 2 {
+            noche.iguala(mut n, mut m);
+            for y in m {
+                let z: I64 = y;
+                sale.push(z & 255);
+                sale.push((z >> 8) & 255);
+            }
+            m = [];
+        }
+    }
+    escribir.write_bytes(a, sale)?;
+    c.print("hecho: " + (d.len() / 192000).to_text() + " s");
+    Ok(())
+}
