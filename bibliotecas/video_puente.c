@@ -7,6 +7,7 @@
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
+#include <libavutil/cpu.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/display.h>
 #include <libavutil/imgutils.h>
@@ -831,8 +832,9 @@ static bool convierte(PactoVideo *v, AVFrame *c, uint32_t *px, int32_t paso, int
         d->format = AV_PIX_FMT_XV30LE;
         d->colorspace = tono_de(c).espacio; d->color_range = tono_de(c).rango;
     }
-    // Cuatro hilos bastan para 4K a 60 cuadros por segundo; con uno por núcleo se gasta más en repartir que en pintar.
-    v->sws->threads = 4;
+    // Cuatro hilos bastan para 4K a 60 cuadros por segundo; con uno por núcleo se gasta más en repartir que en pintar. El HDR,
+    // con diez bits por color, cuesta el doble.
+    v->sws->threads = es_hdr(c) && av_cpu_count() >= 8 ? 8 : 4;
     d->color_trc = c->color_trc;
     d->color_primaries = c->color_primaries;
     bool bien = sws_scale_frame(v->sws, d, c) >= 0;
