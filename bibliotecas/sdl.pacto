@@ -19,6 +19,9 @@ extern "C" lib "sdl3" {
     fn pacto_sdl_ensena(v: ref VentanaC, px: ref List[U32], n: U64, an: I32, al: I32) -> Bool;
     fn pacto_sdl_evento(v: ref VentanaC, ms: I32, d: mut Array[I32, 5]) -> I32 effects { alloc };
     fn pacto_sdl_soltado(v: ref VentanaC) -> CPtr[U8];
+    fn pacto_sdl_pide_carpeta(v: ref VentanaC);
+    fn pacto_sdl_clase_soltado(v: ref VentanaC) -> I32 effects { fs.read };
+    fn pacto_sdl_guarda_soltado(v: ref VentanaC, carpeta: ref Text, destino: ref Text, tope: I64) -> I32 effects { fs.read, fs.write };
     fn pacto_sdl_sonido(frecuencia: I32, canales: I32) -> Option[Flujo] effects { alloc };
     fn pacto_sdl_pon(s: ref Flujo, m: ref List[I16], n: U64) -> Bool effects { alloc };
     fn pacto_sdl_pendientes(s: ref Flujo) -> I32;
@@ -70,7 +73,34 @@ pub enum Evento {
     Tamano,
     /// Un fichero arrastrado hasta la ventana. Su ruta es solo un texto: leerlo sigue pidiendo una llave.
     Soltado(ruta: Text),
+    /// La carpeta que se ha elegido en el diálogo de `pedir_carpeta`. También es solo un texto.
+    Carpeta(ruta: Text),
+    /// En este sistema no hay con qué elegir una carpeta.
+    SinDialogo,
     Otro,
+}
+
+/// Qué es lo último que se ha soltado o elegido.
+pub enum Clase {
+    Fichero,
+    /// Una carpeta donde se puede leer y escribir.
+    Abierta,
+    /// Una donde no se puede escribir.
+    Cerrada,
+    /// La carpeta personal entera, o el disco.
+    Enorme,
+    Nada,
+}
+
+/// Cómo ha ido `guardar_soltado`.
+pub enum Guardado {
+    Copiado,
+    /// Ya estaba, igual.
+    Estaba,
+    /// Hay otro distinto con ese nombre, y no se toca.
+    Ocupado,
+    Grande,
+    Falla(que: Text),
 }
 
 fn error() -> Text effects { extern, alloc } {
@@ -166,7 +196,76 @@ pub fn evento(v: ref Ventana, ms: I32) -> Option[Evento] effects { extern, alloc
         let t = unsafe "la ventana guarda la cadena hasta el siguiente fichero, y se copia" { Text.de_c(pacto_sdl_soltado(ref v.v)) };
         return Some(Evento.Soltado(t.unwrap_or("")));
     }
+    if que == 9 {
+        let t = unsafe "la ventana guarda la cadena hasta el siguiente fichero, y se copia" { Text.de_c(pacto_sdl_soltado(ref v.v)) };
+        return Some(Evento.Carpeta(t.unwrap_or("")));
+    }
+    if que == 10 { return Some(Evento.SinDialogo); }
     Some(Evento.Otro)
+}
+
+/// Abre el diálogo del escritorio para elegir una carpeta, y sigue: lo elegido llega como `Evento.Carpeta`.
+pub fn pedir_carpeta(v: ref Ventana) effects { extern } { unsafe "la ventana está abierta" { pacto_sdl_pide_carpeta(ref v.v) } }
+
+/// Qué es lo último que se ha soltado o elegido en la ventana.
+pub fn clase_soltado(v: ref Ventana) -> Clase effects { extern, fs.read } {
+    let c = unsafe "solo mira lo que la persona ha señalado" { pacto_sdl_clase_soltado(ref v.v) };
+    if c == 1 { return Clase.Fichero; }
+    if c == 2 { return Clase.Abierta; }
+    if c == 3 { return Clase.Cerrada; }
+    if c == 4 { return Clase.Enorme; }
+    Clase.Nada
+}
+
+/// Si una ruta está dentro de lo que abre la llave, su nombre para ella.
+pub fn soltado_dentro(leer: ref Key[FsRead], ruta: ref Text) -> Option[Text] effects { alloc, fs.read } {
+    match unsafe "solo se mira en qué carpeta está" { leer.ruta_c(".x") } {
+        Err(_) => None,
+        Ok(r) => {
+            let raiz = sin_final(ref r, 2);
+            if not ruta.starts_with(raiz) or ruta.byte_len() <= raiz.byte_len() { return None; }
+            let todo = ruta.bytes();
+            let mut b: List[U8] = [];
+            for i in raiz.byte_len()..todo.len() { b.push(todo[i]); }
+            b.utf8()
+        },
+    }
+}
+
+/// Copia el último fichero soltado a `carpeta` (se crea si falta), con ese nombre, dentro de lo que abre la llave. De fuera
+/// de la llave solo se lee ese fichero: soltarlo es dar permiso. No pisa ninguno.
+pub fn guardar_soltado(v: ref Ventana, escribir: ref Key[FsWrite], carpeta: ref Text, nombre: ref Text, tope: I64) -> Guardado effects { extern, alloc, fs.read, fs.write } {
+    // Si la carpeta ya está, la llave no da su ruta como fichero: la de un fichero de dentro la lleva delante.
+    let dentro = unsafe "se abre sin seguir enlaces y sin pisar nada" { escribir.ruta_c(carpeta + "/" + nombre) };
+    let fin = match dentro {
+        Ok(r) => r.copy(),
+        Err(_) => match unsafe "solo se crea como carpeta" { escribir.ruta_c(carpeta) } {
+            Ok(d) => d + "/" + nombre,
+            Err(m) => { return Guardado.Falla(m.to_text()); },
+        },
+    };
+    let dir = sin_final(ref fin, nombre.byte_len() + 1);
+    match dir.con_cero() {
+        None => Guardado.Falla("la ruta lleva un cero"),
+        Some(d) => match fin.con_cero() {
+            None => Guardado.Falla("la ruta lleva un cero"),
+            Some(f) => {
+                let r = unsafe "las dos acaban en cero" { pacto_sdl_guarda_soltado(ref v.v, ref d, ref f, tope) };
+                if r == 0 { return Guardado.Copiado; }
+                if r == 1 { return Guardado.Estaba; }
+                if r == 2 { return Guardado.Ocupado; }
+                if r == 3 { return Guardado.Grande; }
+                Guardado.Falla("no se deja copiar")
+            },
+        },
+    }
+}
+
+/// El texto sin sus últimos `n` bytes.
+fn sin_final(t: ref Text, n: U64) -> Text effects { alloc } {
+    let mut b = t.bytes();
+    for i in 0..n { let _i = i; let _x = b.pop(); }
+    b.utf8().unwrap_or("")
 }
 
 /// Milisegundos desde que arrancó SDL; no salta aunque cambie la hora.

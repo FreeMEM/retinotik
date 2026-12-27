@@ -1,10 +1,14 @@
 // Ventana, teclado, ratón y sonido de SDL3 para bibliotecas/sdl.pacto. Las estructuras y las uniones de SDL no cruzan a
 // Pacto: aquí se aplanan. Una ventana lleva dentro lo que depende de ella, así que se cierra todo en su orden.
 #include <SDL3/SDL.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct PactoVentana {
     SDL_Window *w;
@@ -12,6 +16,7 @@ typedef struct PactoVentana {
     SDL_Texture *lienzo;
     int an, al;
     char *soltado;
+    bool eligiendo;
 } PactoVentana;
 
 void pacto_sdl_cierra(PactoVentana *v) {
@@ -83,11 +88,24 @@ bool pacto_sdl_ensena(PactoVentana *v, const uint32_t *px, uint64_t n, int32_t a
 }
 
 // El siguiente evento: 0 ninguno, 1 cerrar, 2 tecla (código, mods, repetida), 3 botón (x, y, cuál, 1 si baja, veces),
-// 4 ratón (x, y), 5 rueda (x, y, pasos), 6 tamaño, 7 fichero soltado (ver pacto_sdl_soltado), 8 otro.
+// 4 ratón (x, y), 5 rueda (x, y, pasos), 6 tamaño, 7 fichero soltado (ver pacto_sdl_soltado), 8 otro, 9 carpeta elegida
+// (también en pacto_sdl_soltado), 10 no hay con qué elegirla.
 // Espera como mucho `ms`.
+static Uint32 de_carpeta(void) {
+    static Uint32 n;
+    if (!n) n = SDL_RegisterEvents(1);
+    return n;
+}
+
 int32_t pacto_sdl_evento(PactoVentana *v, int32_t ms, int32_t *d) {
     SDL_Event e;
     if (!(ms > 0 ? SDL_WaitEventTimeout(&e, ms) : SDL_PollEvent(&e))) return 0;
+    if (e.type >= SDL_EVENT_USER && e.type == de_carpeta()) {
+        SDL_free(v->soltado);
+        v->soltado = e.user.data1;
+        v->eligiendo = false;
+        return e.user.code;
+    }
     SDL_ConvertEventToRenderCoordinates(v->r, &e);
     switch (e.type) {
     case SDL_EVENT_QUIT:
@@ -129,6 +147,94 @@ int32_t pacto_sdl_evento(PactoVentana *v, int32_t ms, int32_t *d) {
 }
 
 const char *pacto_sdl_soltado(PactoVentana *v) { return v->soltado; }
+
+// SDL llama aquí cuando la persona acaba, quizá desde otro hilo: se deja como un evento más.
+static void SDLCALL elegida(void *nada, const char *const *l, int filtro) {
+    (void)nada; (void)filtro;
+    SDL_Event e = { 0 };
+    e.type = de_carpeta();
+    e.user.code = !l ? 10 : l[0] ? 9 : 8;
+    e.user.data1 = SDL_strdup(l && l[0] ? l[0] : "");
+    if (!SDL_PushEvent(&e)) SDL_free(e.user.data1);
+}
+
+// Abre el diálogo de elegir una carpeta. No espera: lo elegido llega como un evento.
+void pacto_sdl_pide_carpeta(PactoVentana *v) {
+    if (v->eligiendo) return;
+    v->eligiendo = true;
+    de_carpeta();
+    SDL_ShowOpenFolderDialog(elegida, NULL, v->w, NULL, false);
+}
+
+// Qué es lo último soltado o elegido: 0 nada que se pueda leer, 1 un fichero, 2 una carpeta donde también se puede
+// escribir, 3 una donde no, 4 la carpeta personal o la raíz del disco.
+int32_t pacto_sdl_clase_soltado(PactoVentana *v) {
+    struct stat s, c;
+    if (!v->soltado || stat(v->soltado, &s)) return 0;
+    if (S_ISREG(s.st_mode)) return access(v->soltado, R_OK) ? 0 : 1;
+    if (!S_ISDIR(s.st_mode)) return 0;
+    const char *casa = getenv("HOME");
+    if (casa && !stat(casa, &c) && c.st_dev == s.st_dev && c.st_ino == s.st_ino) return 4;
+    if (!stat("/", &c) && c.st_dev == s.st_dev && c.st_ino == s.st_ino) return 4;
+    return access(v->soltado, R_OK | W_OK | X_OK) ? 3 : 2;
+}
+
+static ssize_t lee_todo(int f, char *b, size_t n) {
+    size_t van = 0;
+    while (van < n) {
+        ssize_t k = read(f, b + van, n - van);
+        if (k < 0 && errno == EINTR) continue;
+        if (k < 0) return -1;
+        if (k == 0) break;
+        van += (size_t)k;
+    }
+    return (ssize_t)van;
+}
+
+static bool iguales(int a, int b) {
+    static char x[65536], y[65536];
+    for (;;) {
+        ssize_t n = lee_todo(a, x, sizeof x), m = lee_todo(b, y, sizeof y);
+        if (n < 0 || n != m || memcmp(x, y, (size_t)n)) return false;
+        if (n == 0) return true;
+    }
+}
+
+// Copia el último fichero soltado, y solo ese, a `destino`, dentro de `carpeta`, que se crea si falta. Da 0 si lo ha
+// copiado, 1 si ya estaba igual, 2 si hay otro distinto con ese nombre, 3 si ocupa más de `tope` y 4 si algo falla.
+int32_t pacto_sdl_guarda_soltado(PactoVentana *v, const uint8_t *carpeta, const uint8_t *destino, int64_t tope) {
+    int de = v->soltado ? open(v->soltado, O_RDONLY | O_CLOEXEC | O_NONBLOCK) : -1;
+    if (de < 0) return 4;
+    struct stat s;
+    int32_t r = 4;
+    if (fstat(de, &s) || !S_ISREG(s.st_mode)) goto fin;
+    if (s.st_size > tope) { r = 3; goto fin; }
+    if (mkdir((const char *)carpeta, 0755) && errno != EEXIST) goto fin;
+    int a = open((const char *)destino, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (a < 0) {
+        if (errno != EEXIST) goto fin;
+        a = open((const char *)destino, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (a < 0) goto fin;
+        r = iguales(de, a) ? 1 : 2;
+        close(a);
+        goto fin;
+    }
+    static char b[65536];
+    ssize_t n;
+    bool bien = true;
+    while (bien && (n = lee_todo(de, b, sizeof b)) != 0) {
+        bien = n > 0;
+        for (ssize_t van = 0; bien && van < n;) {
+            ssize_t k = write(a, b + van, (size_t)(n - van));
+            if (k > 0) van += k; else bien = k < 0 && errno == EINTR;
+        }
+    }
+    if (close(a)) bien = false;
+    if (bien) r = 0; else unlink((const char *)destino);
+fin:
+    close(de);
+    return r;
+}
 
 // --- sonido ---
 
